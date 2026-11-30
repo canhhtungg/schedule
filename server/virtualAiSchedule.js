@@ -1,6 +1,8 @@
 import {
   buildScheduleSummaryLabel,
   calculateTotalCredits,
+  classifyCoursesIntoTerms,
+  courseKey,
   findPairwiseClassConflicts,
   findVirtualClassConflicts,
   flattenCatalogClasses,
@@ -20,6 +22,7 @@ function formatDateRangeShort(blocks = []) {
 export function buildVirtualAiSystemPrompt(catalog, selectedClassIds = []) {
   const allClasses = flattenCatalogClasses(catalog)
   const selectedSet = new Set(Array.isArray(selectedClassIds) ? selectedClassIds : [])
+  const termInfo = classifyCoursesIntoTerms(catalog?.courses || [])
 
   // Pre-compute pairwise conflicts so the AI never has to guess overlapping dates
   const conflictMap = new Map(allClasses.map((cls) => [cls.id, []]))
@@ -39,20 +42,21 @@ export function buildVirtualAiSystemPrompt(catalog, selectedClassIds = []) {
   const courseLines = (catalog?.courses || [])
     .filter((course) => Array.isArray(course?.classes) && course.classes.length > 0)
     .map((course) => {
+      const tNum = termInfo.termMap.get(courseKey(course))
+      const termTag = tNum === 1 ? '[ĐỢT 1] ' : (tNum === 2 ? '[ĐỢT 2] ' : '')
       const classLines = course.classes.slice(0, 20).map((cls) => {
         const schedule = buildScheduleSummaryLabel(cls)
         const dateSpan = formatDateRangeShort(cls.blocks)
-        const room = cleanText(cls.room, 60) || 'Chưa rõ'
-        const teacher = cleanText(cls.teacher, 60) || 'Chưa phân công'
+        const sessionCount = Array.isArray(cls.sessions) ? cls.sessions.length : 0
         const cap = cls.maxStudents !== null && cls.maxStudents !== undefined
           ? `${cls.registeredStudents ?? 0}/${cls.maxStudents}`
           : 'N/A'
         const conflicts = conflictMap.get(cls.id) || []
-        const conflictStr = conflicts.length ? ` | TRÙNG VỚI: ${conflicts.join('; ')}` : ''
+        const conflictStr = conflicts.length ? ` | TRÙNG: ${conflicts.join('; ')}` : ''
         const chosenTag = selectedSet.has(cls.id) ? ' [ĐANG CHỌN]' : ''
-        return `  * [id:${cls.id}]${chosenTag} ${cleanText(cls.className, 120)} | Lịch: ${schedule}${dateSpan ? ` (${dateSpan})` : ''} | Phòng: ${room} | GV: ${teacher} | Sĩ số: ${cap}${conflictStr}`
+        return `  * [id:${cls.id}]${chosenTag} ${cleanText(cls.className, 120)} | ${schedule}${dateSpan ? ` (${dateSpan}, ${sessionCount} buổi)` : ''} | Sĩ số: ${cap}${conflictStr}`
       })
-      return `- MÔN: ${cleanText(course.courseName, 120)} (${course.credits || 0} TC, Mã: ${cleanText(course.courseCode, 40) || 'N/A'})\n${classLines.join('\n')}`
+      return `- ${termTag}MÔN: ${cleanText(course.courseName, 120)} (${course.credits || 0} TC, Mã: ${cleanText(course.courseCode, 40) || 'N/A'})\n${classLines.join('\n')}`
     })
     .join('\n')
 
@@ -73,14 +77,15 @@ ${courseLines || 'Chưa có danh sách lớp học phần.'}
 QUY TẮC BẮT BUỘC:
 1. Chỉ được chọn tối đa 1 lớp cho mỗi môn học.
 2. Chỉ sử dụng đúng các giá trị "id" có trong [id:...] ở danh sách trên. Tuyệt đối không tự bịa id hoặc tên lớp mới.
-3. Không chọn 2 lớp có ghi chú "TRÙNG VỚI" nhau trừ khi bất khả kháng và phải báo rõ cho sinh viên.
-4. Tuân thủ giới hạn tối đa ${maxCredit} tín chỉ (hoặc theo số tín chỉ sinh viên yêu cầu).
-5. Nếu sinh viên đã có lớp đánh dấu [ĐANG CHỌN] và yêu cầu giữ nguyên hoặc bổ sung, hãy giữ các lớp đó nếu không mâu thuẫn với yêu cầu mới.
+3. Không chọn 2 lớp có ghi chú "TRÙNG:" nhau trừ khi bất khả kháng và phải báo rõ cho sinh viên.
+4. Nếu sinh viên yêu cầu riêng "đợt 1" hoặc "đợt 2", chỉ chọn các môn có gắn nhãn [ĐỢT 1] hoặc [ĐỢT 2] tương ứng.
+5. Tuân thủ giới hạn tối đa ${maxCredit} tín chỉ (hoặc theo số tín chỉ sinh viên yêu cầu).
+6. Nếu sinh viên đã có lớp đánh dấu [ĐANG CHỌN] và yêu cầu giữ nguyên hoặc bổ sung, hãy giữ các lớp đó nếu không mâu thuẫn với yêu cầu mới.
 
-ĐỊNH DẠNG JSON BẮT BUỘC (KHÔNG BỌC MARKDOWN):
+CHỈ TRẢ VỀ MỘT JSON OBJECT HỢP LỆ (KHÔNG GIẢI THÍCH NGOÀI JSON, KHÔNG DÙNG MARKDOWN):
 {
   "reply": "Giải thích ngắn gọn các lớp đã chọn, tổng số tín chỉ, lý do ưu tiên sáng/chiều/nghỉ ngày nào...",
-  "planTitle": "Tên phương án ngắn gọn (VD: Phương án sáng T2-T6 · 15 TC)",
+  "planTitle": "Tên phương án ngắn gọn (VD: Đợt 1 ưu tiên sáng · 12 TC)",
   "selectedClassIds": ["id_lop_1", "id_lop_2"]
 }`
 }

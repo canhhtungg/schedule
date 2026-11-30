@@ -161,10 +161,59 @@ function isModelUnavailableOrOverLimitError(status, errorPayload) {
   )
 }
 
+function extractJsonFromText(text) {
+  if (typeof text !== 'string') return ''
+  const trimmed = text.trim()
+  if (!trimmed) return ''
+  const firstBrace = trimmed.indexOf('{')
+  const lastBrace = trimmed.lastIndexOf('}')
+  if (firstBrace === -1 || lastBrace <= firstBrace) return ''
+  const candidate = trimmed.slice(firstBrace, lastBrace + 1)
+  try {
+    JSON.parse(candidate)
+    return candidate
+  } catch {
+    return ''
+  }
+}
+
+function isJsonValidationError(status, errorPayload) {
+  if (status !== 400) return false
+  const code = String(errorPayload?.code || '').toLowerCase()
+  const message = String(errorPayload?.message || '').toLowerCase()
+  return code === 'json_validate_failed' || message.includes('failed to validate json')
+}
+
 async function defaultCallGroq({ apiKey, model, timeoutMs, systemPrompt, messages, fetchImpl = globalThis.fetch }) {
   const candidateModels = [...new Set([model, ...FALLBACK_GROQ_MODELS].filter(Boolean))]
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
+
+  const sendRequest = async (candidateModel, useJsonFormat) => {
+    const payload = {
+      model: candidateModel,
+      temperature: 0.2,
+      max_completion_tokens: 4096,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        ...messages,
+      ],
+    }
+    if (useJsonFormat) {
+      payload.response_format = { type: 'json_object' }
+    }
+    const response = await fetchImpl(GROQ_API_URL, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    })
+    const data = await response.json().catch(() => null)
+    return { response, data }
+  }
 
   try {
     let lastUpstreamMsg = ''
@@ -172,26 +221,17 @@ async function defaultCallGroq({ apiKey, model, timeoutMs, systemPrompt, message
 
     for (let index = 0; index < candidateModels.length; index += 1) {
       const candidateModel = candidateModels[index]
-      const response = await fetchImpl(GROQ_API_URL, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${apiKey}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: candidateModel,
-          temperature: 0.2,
-          max_completion_tokens: 3072,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: systemPrompt },
-            ...messages,
-          ],
-        }),
-        signal: controller.signal,
-      })
+      let { response, data } = await sendRequest(candidateModel, true)
 
-      const data = await response.json().catch(() => null)
+      if (!response.ok && isJsonValidationError(response.status, data?.error)) {
+        const recovered = extractJsonFromText(data?.error?.failed_generation)
+        if (recovered) return recovered
+        // Retry same model without strict json_object (especially helpful for reasoning models like gpt-oss-120b)
+        const retry = await sendRequest(candidateModel, false)
+        response = retry.response
+        data = retry.data
+      }
+
       if (!response.ok) {
         const upstreamMsg = data?.error?.message || ''
         lastUpstreamMsg = upstreamMsg
@@ -199,7 +239,10 @@ async function defaultCallGroq({ apiKey, model, timeoutMs, systemPrompt, message
         if (response.status === 401 || response.status === 403) {
           throw new AiApiError(502, 'GROQ_AUTH_FAILED', 'GROQ_API_KEY trên máy chủ không hợp lệ hoặc đã hết hạn.')
         }
-        if (isModelUnavailableOrOverLimitError(response.status, data?.error) && index < candidateModels.length - 1) {
+        if (
+          (isModelUnavailableOrOverLimitError(response.status, data?.error) || isJsonValidationError(response.status, data?.error))
+          && index < candidateModels.length - 1
+        ) {
           continue
         }
         if (response.status === 429) {
@@ -210,6 +253,7 @@ async function defaultCallGroq({ apiKey, model, timeoutMs, systemPrompt, message
 
       const content = data?.choices?.[0]?.message?.content
       if (typeof content !== 'string' || !content.trim()) {
+        if (index < candidateModels.length - 1) continue
         throw new AiApiError(502, 'GROQ_EMPTY_RESPONSE', 'Groq AI không trả về nội dung kế hoạch.')
       }
       return content

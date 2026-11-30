@@ -1,6 +1,17 @@
 import { parseTimeRange } from './timeUtils.js'
 
-const COLORS = ['violet', 'amber', 'cyan', 'green', 'rose', 'blue']
+export const VIRTUAL_COLOR_PALETTE = [
+  'blue',
+  'amber',
+  'emerald',
+  'rose',
+  'violet',
+  'cyan',
+  'orange',
+  'pink',
+  'teal',
+  'lime',
+]
 const SHORT_WEEKDAYS = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
 
 export const VIRTUAL_CATALOG_STORAGE_KEY = 'campus-planner.virtual-catalog.v1'
@@ -169,13 +180,36 @@ export function buildScheduleSummaryLabel(cls) {
   return timePart || sortedDays.join(', ') || cls.rawSchedule || ''
 }
 
-export function virtualClassesToCalendarEvents(selectedClasses) {
+export function extractShortClassCode(className = '') {
+  const text = String(className || '').trim()
+  const paren = text.match(/\(([^)]+)\)\s*$/)
+  if (paren) return paren[1].trim()
+  return text.slice(0, 14)
+}
+
+export function buildCourseColorMap(courses = []) {
+  const map = new Map()
+  const list = Array.isArray(courses) ? courses : []
+  let idx = 0
+  for (const course of list) {
+    if (!course) continue
+    const key = courseKey(course)
+    if (!map.has(key)) {
+      map.set(key, VIRTUAL_COLOR_PALETTE[idx % VIRTUAL_COLOR_PALETTE.length])
+      idx += 1
+    }
+  }
+  return map
+}
+
+export function virtualClassesToCalendarEvents(selectedClasses, courseColorMap = null) {
   const list = Array.isArray(selectedClasses) ? selectedClasses.filter(Boolean) : []
   const { conflictingSessionKeys } = findVirtualClassConflicts(list)
   const events = []
 
   list.forEach((cls, courseIndex) => {
-    const color = COLORS[courseIndex % COLORS.length]
+    const mappedColor = courseColorMap instanceof Map ? courseColorMap.get(courseKey(cls)) : null
+    const color = mappedColor || VIRTUAL_COLOR_PALETTE[courseIndex % VIRTUAL_COLOR_PALETTE.length]
     const sessions = Array.isArray(cls.sessions) ? cls.sessions : []
     sessions.forEach((session, sessionIdx) => {
       if (!session?.date) return
@@ -186,11 +220,14 @@ export function virtualClassesToCalendarEvents(selectedClasses) {
         id: `virt-${cls.id}-${session.date}-${sessionIdx}`,
         date: session.date,
         title: cls.className || cls.courseName || 'Học phần',
+        shortTitle: cls.courseName || cls.className || 'Học phần',
+        shortCode: extractShortClassCode(cls.className || cls.courseCode || ''),
         code: `${cls.courseCode || cls.courseName || ''}${suffix}`.trim(),
         time: session.time || '',
+        startTime: session.startTime || parseTimeRange(session.time).startTime || '',
         room: session.room || cls.room || '',
         teacher: cls.teacher || '',
-        color: isConflict ? 'rose' : color,
+        color,
         classId: cls.id,
         isConflict,
       })
@@ -198,6 +235,45 @@ export function virtualClassesToCalendarEvents(selectedClasses) {
   })
 
   return events.sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || '') || a.title.localeCompare(b.title))
+}
+
+export function computeVirtualScheduleStats(events = []) {
+  const list = Array.isArray(events) ? events : []
+  const weekdayCounts = [0, 0, 0, 0, 0, 0, 0] // index 0 = T2 ... 6 = CN
+  let morning = 0
+  let afternoon = 0
+  let evening = 0
+  const monthMap = new Map()
+
+  for (const ev of list) {
+    if (!ev?.date) continue
+    const [y, m, d] = ev.date.split('-').map(Number)
+    if (!y || !m || !d) continue
+    const dt = new Date(y, m - 1, d)
+    const wd = (dt.getDay() + 6) % 7 // Mon=0 .. Sun=6
+    weekdayCounts[wd] += 1
+
+    const startMins = toMinutes(ev.startTime || parseTimeRange(ev.time).startTime)
+    if (startMins !== null) {
+      if (startMins < 12 * 60) morning += 1
+      else if (startMins < 17 * 60 + 45) afternoon += 1
+      else evening += 1
+    }
+
+    const mKey = `${y}-${String(m).padStart(2, '0')}`
+    if (!monthMap.has(mKey)) {
+      monthMap.set(mKey, { key: mKey, year: y, month: m - 1, label: `Th${m}/${y}`, count: 0 })
+    }
+    monthMap.get(mKey).count += 1
+  }
+
+  const activeMonths = [...monthMap.values()].sort((a, b) => a.key.localeCompare(b.key))
+  return {
+    totalSessions: list.length,
+    weekdayCounts,
+    periods: { morning, afternoon, evening },
+    activeMonths,
+  }
 }
 
 export function flattenCatalogClasses(catalog) {

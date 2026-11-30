@@ -127,7 +127,8 @@ test('detects schedule conflicts between classes on the same date and time', () 
 
   const events = virtualClassesToCalendarEvents([a1, b1])
   assert.equal(events.length, 2)
-  assert.ok(events.every((ev) => ev.isConflict && ev.color === 'rose'))
+  assert.ok(events.every((ev) => ev.isConflict))
+  assert.notEqual(events[0].color, events[1].color)
 })
 
 test('mergeVirtualCatalog combines classes across HTML imports and parseImportedVirtualPlan handles JSON', () => {
@@ -145,7 +146,8 @@ test('mergeVirtualCatalog combines classes across HTML imports and parseImported
 
 test('virtual AI prompt annotates pairwise conflicts and parser validates real class IDs', async () => {
   const prompt = buildVirtualAiSystemPrompt(sampleCatalog, ['cls-a1'])
-  assert.match(prompt, /TRÙNG VỚI: cls-b1/)
+  assert.match(prompt, /TRÙNG: cls-b1/)
+  assert.match(prompt, /\[ĐỢT 1\]/)
   assert.match(prompt, /\[ĐANG CHỌN\]/)
 
   const parsed = parseVirtualAiResponse(
@@ -232,4 +234,80 @@ test('classifyCoursesIntoTerms splits courses into term 1 and term 2 based on fi
   assert.deepEqual(grouped.unknown.courses.map((c) => c.courseId), ['nodate'])
   assert.equal(grouped.term1.startDate, '2027-02-15')
   assert.equal(grouped.term2.startDate, '2027-04-19')
+})
+
+test('createVirtualAiScheduleHandler retries without json_object when Groq returns json_validate_failed', async () => {
+  const calls = []
+  const fetchImpl = async (_url, init) => {
+    const parsedBody = JSON.parse(init.body)
+    calls.push(parsedBody)
+    if (parsedBody.response_format) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 'json_validate_failed',
+            message: 'Failed to validate JSON. Please adjust your prompt.',
+            failed_generation: 'not valid json',
+          },
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } }
+      )
+    }
+    return new Response(
+      JSON.stringify({
+        choices: [{
+          message: {
+            content: '```json\n{"reply":"Đã chọn lớp buổi sáng","planTitle":"Đợt 1 sáng","selectedClassIds":["cls-a1","cls-b2"]}\n```',
+          },
+        }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )
+  }
+
+  const handler = createVirtualAiScheduleHandler({
+    env: { GROQ_API_KEY: 'gsk_test', GROQ_MODEL: 'openai/gpt-oss-120b' },
+    fetchImpl,
+  })
+  const res = {
+    statusCode: 0,
+    body: null,
+    status(c) { this.statusCode = c; return this },
+    setHeader() {},
+    json(b) { this.body = b; return this },
+    end(t) { this.body = JSON.parse(t); return this },
+  }
+  await handler(
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: {
+        messages: [{ role: 'user', content: 'chọn đợt 1 ưu tiên sáng' }],
+        catalog: sampleCatalog,
+        selectedClassIds: [],
+      },
+    },
+    res
+  )
+  assert.equal(res.statusCode, 200)
+  assert.equal(calls.length, 2)
+  assert.ok(calls[0].response_format)
+  assert.equal(calls[1].response_format, undefined)
+  assert.deepEqual(res.body.selectedClassIds, ['cls-a1', 'cls-b2'])
+})
+
+test('computeVirtualScheduleStats calculates weekday density, periods, and active months', async () => {
+  const { buildCourseColorMap, computeVirtualScheduleStats, courseKey } = await import('../src/virtualScheduleUtils.js')
+  const colorMap = buildCourseColorMap(sampleCatalog.courses)
+  const color0 = colorMap.get(courseKey(sampleCatalog.courses[0]))
+  const color1 = colorMap.get(courseKey(sampleCatalog.courses[1]))
+  assert.ok(color0 && color1)
+  assert.notEqual(color0, color1)
+  const events = virtualClassesToCalendarEvents([sampleCatalog.courses[0].classes[0], sampleCatalog.courses[1].classes[1]], colorMap)
+  const stats = computeVirtualScheduleStats(events)
+  assert.equal(stats.totalSessions, 2)
+  assert.equal(stats.periods.morning, 1)
+  assert.equal(stats.periods.afternoon, 1)
+  assert.equal(stats.activeMonths.length, 1)
+  assert.equal(stats.activeMonths[0].label, 'Th4/2027')
 })

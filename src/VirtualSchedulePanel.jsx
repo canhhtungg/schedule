@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { addDays, dateKey, pad, parseDateKey, shiftMonth, startOfWeek } from './calendarUtils.js'
-import { MONTH_NAMES, MonthView, WeekView } from './CalendarViews.jsx'
+import { addDays, dateKey, isLunarHighlight, lunarLabel, pad, parseDateKey, sameDay, shiftMonth, startOfWeek } from './calendarUtils.js'
+import { DAY_NAMES, MONTH_NAMES, WeekView } from './CalendarViews.jsx'
 import { eventsToIcs } from './scheduleUtils.js'
 import {
+  buildCourseColorMap,
   buildScheduleSummaryLabel,
   calculateTotalCredits,
   classifyCoursesIntoTerms,
+  computeVirtualScheduleStats,
   courseKey,
+  extractShortClassCode,
   findVirtualClassConflicts,
   flattenCatalogClasses,
   mergeVirtualCatalog,
@@ -234,7 +237,25 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
 
   const totalCredits = useMemo(() => calculateTotalCredits(selectedClasses), [selectedClasses])
   const conflictSummary = useMemo(() => findVirtualClassConflicts(selectedClasses), [selectedClasses])
-  const virtualEvents = useMemo(() => virtualClassesToCalendarEvents(selectedClasses), [selectedClasses])
+  const courseColorMap = useMemo(() => buildCourseColorMap(catalog?.courses || []), [catalog])
+  const virtualEvents = useMemo(
+    () => virtualClassesToCalendarEvents(selectedClasses, courseColorMap),
+    [selectedClasses, courseColorMap]
+  )
+  const scheduleStats = useMemo(() => computeVirtualScheduleStats(virtualEvents), [virtualEvents])
+  const virtualEventsByDate = useMemo(() => {
+    const map = new Map()
+    for (const ev of virtualEvents) {
+      if (!map.has(ev.date)) map.set(ev.date, [])
+      map.get(ev.date).push(ev)
+    }
+    return map
+  }, [virtualEvents])
+  const virtualMonthCells = useMemo(() => {
+    const firstOfMonth = new Date(calCursor.getFullYear(), calCursor.getMonth(), 1)
+    const gridStart = startOfWeek(firstOfMonth)
+    return Array.from({ length: 42 }, (_, idx) => addDays(gridStart, idx))
+  }, [calCursor])
 
   // Auto-jump calendar preview to first upcoming session when catalog or selection changes and current cursor month has no virtual events
   useEffect(() => {
@@ -854,56 +875,31 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
 
       {/* Course & Class Picker */}
       <div className="virtual-card">
-        <div className="virtual-filters-grid">
-          <label>
-            Chọn Khóa/Khối
-            <select value={selectedCohort} onChange={(e) => setSelectedCohort(e.target.value)}>
-              <option value="ALL">Tất cả khóa/khối</option>
+        <div className="virtual-filters-bar">
+          {cohortOptions.length > 1 && (
+            <select aria-label="Chọn khóa/khối" value={selectedCohort} onChange={(e) => setSelectedCohort(e.target.value)}>
+              <option value="ALL">Tất cả khóa</option>
               {cohortOptions.map((cohort) => (
                 <option key={cohort} value={cohort}>{cohort}</option>
               ))}
             </select>
-          </label>
-
-          {fieldOptions.length > 1 && (
-            <label>
-              Chọn Ngành
-              <select value={selectedField} onChange={(e) => setSelectedField(e.target.value)}>
-                <option value="ALL">Tất cả ngành</option>
-                {fieldOptions.map((field) => (
-                  <option key={field} value={field}>{field}</option>
-                ))}
-              </select>
-            </label>
           )}
 
-          <label className="virtual-course-select-label">
-            Chọn Môn Học ({filteredCourses.length})
-            <select value={selectedCourseKey} onChange={(e) => setSelectedCourseKey(e.target.value)}>
-              {!filteredCourses.length && <option value="">-- Chưa có môn học --</option>}
-              {filteredCourses.map((course) => {
-                const key = courseKey(course)
-                const hasSelected = selectedClasses.some((item) => sameCourse(item, course))
-                const codeLabel = course.courseCode ? ` (${course.courseCode})` : ''
-                const termNum = termClassification.termMap.get(key)
-                const termPrefix = termNum === 1 || termNum === 2 ? `[Đợt ${termNum}] ` : ''
-                return (
-                  <option key={key} value={key}>
-                    {hasSelected ? '✓ ' : ''}{termPrefix}{course.courseName} ({course.credits || 0} TC){codeLabel}
-                  </option>
-                )
-              })}
+          {fieldOptions.length > 1 && (
+            <select aria-label="Chọn ngành" value={selectedField} onChange={(e) => setSelectedField(e.target.value)}>
+              <option value="ALL">Tất cả ngành</option>
+              {fieldOptions.map((field) => (
+                <option key={field} value={field}>{field}</option>
+              ))}
             </select>
-          </label>
+          )}
 
-          <label>
-            Tìm nhanh môn
-            <input
-              value={courseSearch}
-              onChange={(e) => setCourseSearch(e.target.value)}
-              placeholder="Tên môn hoặc mã HP…"
-            />
-          </label>
+          <input
+            aria-label="Tìm nhanh môn học"
+            value={courseSearch}
+            onChange={(e) => setCourseSearch(e.target.value)}
+            placeholder="Tìm nhanh tên môn hoặc mã học phần…"
+          />
         </div>
 
         {/* 2-Term Visual Course Board (Dimmed until a class is chosen) */}
@@ -924,13 +920,13 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
                         <span className={`virtual-term-badge term-${group.termNumber}`}>{group.label}</span>
                         {group.startDate && (
                           <span className="virtual-term-dates">
-                            Bắt đầu từ {formatDisplayDateVi(group.startDate)}
+                            {formatDisplayDateVi(group.startDate)}
                             {group.endDate && group.endDate !== group.startDate ? ` – ${formatDisplayDateVi(group.endDate)}` : ''}
                           </span>
                         )}
                       </div>
                       <span className="virtual-term-stats">
-                        Đã chọn {chosenCount}/{group.courses.length} môn · {chosenCredits} TC
+                        {chosenCount}/{group.courses.length} môn · {chosenCredits} TC
                       </span>
                     </div>
 
@@ -940,7 +936,8 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
                         const chosenClass = selectedClasses.find((item) => sameCourse(item, course))
                         const isChosen = Boolean(chosenClass)
                         const isViewing = key === selectedCourseKey
-                        const classCodeBadge = chosenClass?.className?.match(/\(([^)]+)\)\s*$/)?.[1] || chosenClass?.className
+                        const colorToken = courseColorMap.get(key) || 'blue'
+                        const classCodeBadge = chosenClass ? extractShortClassCode(chosenClass.className) : ''
                         return (
                           <button
                             key={key}
@@ -950,18 +947,16 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
                             aria-pressed={isViewing}
                           >
                             <div className="virtual-course-chip-top">
-                              <strong className="virtual-course-chip-name">{course.courseName}</strong>
+                              <span className="virtual-course-chip-title-wrap">
+                                <i className={`virt-color-dot ${colorToken}`} aria-hidden="true" />
+                                <strong className="virtual-course-chip-name">{course.courseName}</strong>
+                              </span>
                               <span className="virtual-course-chip-tc">{course.credits || 0} TC</span>
                             </div>
                             <div className="virtual-course-chip-meta">
-                              <span>
-                                {[
-                                  course.courseCode,
-                                  course.firstDate ? `BĐ ${formatDisplayDateVi(course.firstDate)}` : '',
-                                ].filter(Boolean).join(' · ') || `${course.classes?.length || 0} lớp`}
-                              </span>
+                              <span>{course.courseCode || `${course.classes?.length || 0} lớp`}</span>
                               <span className={`virtual-course-chip-status ${isChosen ? 'chosen' : ''}`}>
-                                {isChosen ? `✓ ${classCodeBadge}` : 'Chưa chọn lớp'}
+                                {isChosen ? `✓ ${classCodeBadge}` : 'Chưa chọn'}
                               </span>
                             </div>
                           </button>
@@ -977,7 +972,7 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
         <div className="virtual-section-head">
           <div>
             <h3>
-              Chọn Lớp {activeCourse ? `— ${activeCourse.courseName} (${activeCourse.credits || 0} TC)` : ''}
+              {activeCourse ? `${activeCourse.courseName} (${activeCourse.credits || 0} TC)` : 'Chọn lớp học phần'}
             </h3>
             {activeCourse?.courseCode && <span className="virtual-code-pill">{activeCourse.courseCode}</span>}
           </div>
@@ -987,7 +982,7 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
               checked={hideConflictingClasses}
               onChange={(e) => setHideConflictingClasses(e.target.checked)}
             />
-            <span>Ẩn lớp trùng giờ với lớp đã chọn</span>
+            <span>Ẩn lớp trùng giờ</span>
           </label>
         </div>
 
@@ -995,21 +990,21 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
           {!activeCourseClasses.length ? (
             <div className="virtual-empty-table">
               {!catalog
-                ? 'Chưa có dữ liệu. Hãy bấm "Tải lớp từ QLĐT" hoặc dán HTML StudyRegister.aspx ở trên.'
+                ? 'Chưa có dữ liệu. Hãy bấm "Tải lớp từ QLĐT" ở trên.'
                 : activeCourse && !(activeCourse.classes || []).length
-                  ? 'Môn này chưa có danh sách lớp (có thể chưa mở lớp hoặc cần đồng bộ đủ từ QLĐT).'
+                  ? 'Môn này chưa có danh sách lớp.'
                   : 'Không có lớp học phần phù hợp bộ lọc hiện tại.'}
             </div>
           ) : (
             <table className="virtual-table">
               <thead>
                 <tr>
-                  <th>Lớp</th>
-                  <th>Giảng viên</th>
-                  <th>Địa điểm</th>
-                  <th>Thời gian</th>
-                  <th>Các ngày học</th>
-                  <th>Sĩ số</th>
+                  <th>Lớp học phần</th>
+                  <th className="virt-col-desktop">Giảng viên</th>
+                  <th className="virt-col-desktop">Địa điểm</th>
+                  <th className="virt-col-desktop">Thời gian</th>
+                  <th className="virt-col-desktop">Các ngày học</th>
+                  <th className="virt-col-desktop">Sĩ số</th>
                 </tr>
               </thead>
               <tbody>
@@ -1025,20 +1020,20 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
                       <td className="virt-col-class">
                         <div className="virt-class-row-title">
                           <span className={`virt-radio ${cls.isSelected ? 'checked' : ''}`} aria-hidden="true" />
-                          <div>
+                          <div className="virt-class-name-wrap">
                             <strong>{cls.className}</strong>
                             {cls.conflicts.length > 0 && (
                               <span className="virt-badge-conflict">
-                                Trùng {cls.conflicts[0].count} buổi với {cls.conflicts[0].withClassName}
+                                Trùng {cls.conflicts[0].count} buổi ({extractShortClassCode(cls.conflicts[0].withClassName)})
                               </span>
                             )}
                             {isFull && <span className="virt-badge-full">Đã đầy</span>}
                           </div>
                         </div>
                       </td>
-                      <td>{cls.teacher || '—'}</td>
-                      <td>{cls.room || '—'}</td>
-                      <td>
+                      <td className="virt-col-desktop">{cls.teacher || '—'}</td>
+                      <td className="virt-col-desktop">{cls.room || '—'}</td>
+                      <td className="virt-col-desktop">
                         <div className="virt-time-cell">
                           <strong>{cls.timeSummary || '—'}</strong>
                           {cls.blocks?.length > 0 && (
@@ -1046,7 +1041,7 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
                           )}
                         </div>
                       </td>
-                      <td onClick={(e) => e.stopPropagation()}>
+                      <td className="virt-col-desktop" onClick={(e) => e.stopPropagation()}>
                         <div className="virt-dates-cell">
                           <span>{formatDatesPreview(cls.dates)}</span>
                           {cls.dates?.length > 0 && (
@@ -1066,7 +1061,7 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
                           )}
                         </div>
                       </td>
-                      <td className="virt-col-cap">
+                      <td className="virt-col-cap virt-col-desktop">
                         {cls.maxStudents !== null ? `${cls.registeredStudents ?? 0}/${cls.maxStudents}` : '—'}
                       </td>
                     </tr>
@@ -1084,7 +1079,7 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
           <div className="virtual-selected-summary">
             <h3>Các lớp đã chọn ({selectedClasses.length})</h3>
             <span className={`virt-credit-pill ${totalCredits > maxCredit ? 'over' : ''}`}>
-              Tổng tín chỉ: {totalCredits} / {maxCredit} TC
+              {totalCredits} / {maxCredit} TC
             </span>
             {termClassification.term2.courses.length > 0 && (
               <span className="virtual-code-pill">
@@ -1117,83 +1112,88 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
 
         {conflictSummary.conflicts.length > 0 && (
           <div className="ai-conflict-banner" role="alert">
-            <strong>Phát hiện trùng lịch học:</strong>{' '}
+            <strong>Trùng lịch:</strong>{' '}
             {conflictSummary.conflicts
-              .map((c) => `${c.classAName} ↔ ${c.classBName} (${c.count} buổi, VD ${formatDisplayDateVi(c.sample.date)} ${c.sample.timeA})`)
+              .map((c) => `${extractShortClassCode(c.classAName)} ↔ ${extractShortClassCode(c.classBName)} (${c.count} buổi, VD ${formatDisplayDateVi(c.sample.date)} ${c.sample.timeA})`)
               .join(' • ')}
           </div>
         )}
 
         <div className="virtual-table-wrap">
           {!selectedClasses.length ? (
-            <div className="virtual-empty-table">Chưa chọn lớp nào. Hãy click vào một lớp ở bảng phía trên hoặc nhờ AI gợi ý.</div>
+            <div className="virtual-empty-table">Chưa chọn lớp nào. Hãy click vào một lớp phía trên hoặc nhờ AI gợi ý.</div>
           ) : (
             <table className="virtual-table">
               <thead>
                 <tr>
-                  <th>Lớp</th>
-                  <th>TC</th>
-                  <th>Giảng viên</th>
-                  <th>Địa điểm</th>
-                  <th>Thời gian</th>
-                  <th>Các ngày học</th>
-                  <th>Hành động</th>
+                  <th>Lớp đã chọn</th>
+                  <th className="virt-col-desktop">TC</th>
+                  <th className="virt-col-desktop">Địa điểm</th>
+                  <th className="virt-col-desktop">Thời gian</th>
+                  <th className="virt-col-desktop">Các ngày học</th>
+                  <th className="virt-col-action"></th>
                 </tr>
               </thead>
               <tbody>
-                {selectedClasses.map((cls) => (
-                  <tr key={cls.id} className={conflictSummary.conflictingClassIds.has(cls.id) ? 'has-conflict' : ''}>
-                    <td>
-                      <strong>{cls.className}</strong>
-                      {cls.courseCode && <small className="virt-subcode">{cls.courseCode}</small>}
-                    </td>
-                    <td>{cls.credits || 0}</td>
-                    <td>{cls.teacher || '—'}</td>
-                    <td>{cls.room || '—'}</td>
-                    <td>{cls.timeSummary || '—'}</td>
-                    <td>{formatDatesPreview(cls.dates)}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="virt-delete-row-btn"
-                        aria-label={`Bỏ chọn ${cls.className}`}
-                        onClick={() => handleRemoveSelectedClass(cls.id)}
-                      >
-                        <Icon name="trash" size={15} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {selectedClasses.map((cls) => {
+                  const colorToken = courseColorMap.get(courseKey(cls)) || 'blue'
+                  return (
+                    <tr key={cls.id} className={conflictSummary.conflictingClassIds.has(cls.id) ? 'has-conflict' : ''}>
+                      <td className="virt-col-class">
+                        <div className="virt-selected-name-row">
+                          <i className={`virt-color-dot ${colorToken}`} aria-hidden="true" />
+                          <div className="virt-class-name-wrap">
+                            <strong>{cls.className}</strong>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="virt-col-desktop">{cls.credits || 0}</td>
+                      <td className="virt-col-desktop">{cls.room || '—'}</td>
+                      <td className="virt-col-desktop">{cls.timeSummary || '—'}</td>
+                      <td className="virt-col-desktop">{formatDatesPreview(cls.dates)}</td>
+                      <td className="virt-col-action">
+                        <button
+                          type="button"
+                          className="virt-delete-row-btn"
+                          aria-label={`Bỏ chọn ${cls.className}`}
+                          onClick={() => handleRemoveSelectedClass(cls.id)}
+                        >
+                          <Icon name="trash" size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           )}
         </div>
 
-        {/* Save / Delete / Export / Import toolbar */}
+        {/* Save / Delete / Export / Import toolbar (minimalist system style) */}
         <div className="virtual-actions-bar">
           <div className="virtual-save-group">
             <input
               value={presetNameInput}
               onChange={(e) => setPresetNameInput(e.target.value)}
-              placeholder="Tên phương án (tùy chọn)…"
+              placeholder="Tên phương án…"
               maxLength={60}
             />
-            <button type="button" className="virt-btn virt-btn-save" onClick={handleSavePreset} disabled={!selectedClasses.length}>
-              Save
+            <button type="button" className="virt-btn virt-btn-primary" onClick={handleSavePreset} disabled={!selectedClasses.length}>
+              Lưu
             </button>
           </div>
           <div className="virtual-action-buttons">
-            <button type="button" className="virt-btn virt-btn-danger" onClick={handleClearOrDelete} disabled={!selectedClasses.length && !plansState.activePresetId}>
-              Delete
+            <button type="button" className="virt-btn virt-btn-outline" onClick={handleExportJson} disabled={!selectedClasses.length}>
+              Xuất JSON
             </button>
-            <button type="button" className="virt-btn virt-btn-export" onClick={handleExportJson} disabled={!selectedClasses.length}>
-              Export JSON
-            </button>
-            <button type="button" className="virt-btn virt-btn-export" onClick={handleExportIcs} disabled={!virtualEvents.length}>
+            <button type="button" className="virt-btn virt-btn-outline" onClick={handleExportIcs} disabled={!virtualEvents.length}>
               Xuất .ics
             </button>
-            <button type="button" className="virt-btn virt-btn-import" onClick={() => jsonInputRef.current?.click()}>
-              Import
+            <button type="button" className="virt-btn virt-btn-outline" onClick={() => jsonInputRef.current?.click()}>
+              Nhập
+            </button>
+            <button type="button" className="virt-btn virt-btn-danger-subtle" onClick={handleClearOrDelete} disabled={!selectedClasses.length && !plansState.activePresetId}>
+              Xóa
             </button>
             <input
               ref={jsonInputRef}
@@ -1206,12 +1206,12 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
         </div>
       </div>
 
-      {/* Virtual Schedule Calendar Preview */}
-      <div className="virtual-calendar-section">
-        <section className="toolbar">
+      {/* Redesigned Full-Width Virtual Schedule Calendar & Distribution */}
+      <div className="virtual-card virtual-calendar-card">
+        <div className="virtual-cal-header">
           <div className="period-nav">
             <button type="button" className="today-button" onClick={jumpToFirstSession} disabled={!virtualEvents.length}>
-              Buổi đầu tiên
+              Buổi đầu
             </button>
             <button type="button" aria-label="Kỳ trước" onClick={() => moveCalendar(-1)}>
               <Icon name="chevronLeft" />
@@ -1221,6 +1221,7 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
             </button>
             <h2>{calPeriodLabel}</h2>
           </div>
+
           <div className="view-toggle" aria-label="Kiểu hiển thị lịch ảo">
             <button type="button" className={calView === 'month' ? 'active' : ''} onClick={() => setCalView('month')}>
               Tháng
@@ -1229,49 +1230,162 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
               Tuần
             </button>
           </div>
-        </section>
+        </div>
 
-        <div className="schedule-layout">
-          <section className="calendar-panel">
-            {calView === 'month'
-              ? <MonthView cursor={calCursor} events={virtualEvents} selected={calSelected} onSelect={(d) => { setCalSelected(d); setCalCursor(d) }} showLunar={showLunar} />
-              : <WeekView cursor={calCursor} events={virtualEvents} selected={calSelected} onSelect={(d) => { setCalSelected(d); setCalCursor(d) }} showLunar={showLunar} />}
-          </section>
+        {/* Active Months Quick-Jump + Weekly Time Distribution */}
+        {virtualEvents.length > 0 && (
+          <div className="virtual-overview-strip">
+            <div className="virtual-month-pills" role="navigation" aria-label="Chuyển nhanh tháng có lịch">
+              {scheduleStats.activeMonths.map((m) => {
+                const isActiveMonth = calCursor.getFullYear() === m.year && calCursor.getMonth() === m.month
+                return (
+                  <button
+                    key={m.key}
+                    type="button"
+                    className={`virt-month-pill ${isActiveMonth ? 'active' : ''}`}
+                    onClick={() => {
+                      const nextDate = new Date(m.year, m.month, 1)
+                      setCalCursor(nextDate)
+                      setCalSelected(nextDate)
+                    }}
+                  >
+                    <span>{m.label}</span>
+                    <small>{m.count}b</small>
+                  </button>
+                )
+              })}
+            </div>
 
-          <aside className={`details-panel event-count-${Math.min(selectedDayEvents.length, 2)}`}>
-            <div className="details-heading">
-              <div>
-                <p className="eyebrow">LỊCH HỌC ẢO TRONG NGÀY</p>
-                <h3>{dayFormatter.format(calSelected)}</h3>
+            <div className="virtual-dist-bar" aria-label="Phân bổ số buổi theo thứ và ca học">
+              <div className="virtual-dist-days">
+                {['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map((label, idx) => {
+                  const count = scheduleStats.weekdayCounts[idx]
+                  return (
+                    <span key={label} className={`virt-dist-day ${count > 0 ? 'has-load' : ''}`}>
+                      <b>{label}</b> {count}
+                    </span>
+                  )
+                })}
               </div>
-              <div className="details-heading-actions">
-                <span className="count-badge">{selectedDayEvents.length}</span>
+              <div className="virtual-dist-periods">
+                <span>Sáng: <b>{scheduleStats.periods.morning}</b></span>
+                <span>Chiều: <b>{scheduleStats.periods.afternoon}</b></span>
+                {scheduleStats.periods.evening > 0 && <span>Tối: <b>{scheduleStats.periods.evening}</b></span>}
               </div>
             </div>
-            <div className="details-list">
-              {selectedDayEvents.length ? (
-                selectedDayEvents.map((ev) => (
-                  <article className="lesson-card" key={ev.id}>
-                    <span className={`lesson-accent ${ev.color}`} />
-                    <div className="lesson-content">
-                      {ev.code && <span className="subject-code">{ev.code}</span>}
-                      <h4>{ev.title}</h4>
-                      {ev.time && <p><Icon name="clock" size={16} />{ev.time}</p>}
-                      {ev.room && <p><Icon name="pin" size={16} />{ev.room}</p>}
-                      {ev.teacher && <p><Icon name="user" size={16} />{ev.teacher}</p>}
-                      {ev.isConflict && <p className="virtual-conflict-text">Trùng giờ với môn khác trong ngày này</p>}
+          </div>
+        )}
+
+        {/* High-Contrast Course Color Legend */}
+        {selectedClasses.length > 0 && (
+          <div className="virtual-color-legend" aria-label="Chú thích màu các lớp đã chọn">
+            {selectedClasses.map((cls) => {
+              const key = courseKey(cls)
+              const colorToken = courseColorMap.get(key) || 'blue'
+              const shortCode = extractShortClassCode(cls.className)
+              return (
+                <span key={cls.id} className={`virt-legend-item ${colorToken}`}>
+                  <i className={`virt-color-dot ${colorToken}`} aria-hidden="true" />
+                  <strong>{shortCode}</strong>
+                  <span className="virt-legend-name">{cls.courseName || cls.className}</span>
+                </span>
+              )
+            })}
+          </div>
+        )}
+
+        {/* Full-Width Calendar Grid */}
+        <div className="virtual-calendar-frame">
+          {calView === 'month' ? (
+            <div className="virt-month-board">
+              <div className="weekday-row">
+                {DAY_NAMES.map((day) => <span key={day}>{day}</span>)}
+              </div>
+              <div className="virt-month-grid">
+                {virtualMonthCells.map((day) => {
+                  const key = dateKey(day)
+                  const dayEvents = virtualEventsByDate.get(key) || []
+                  const outside = day.getMonth() !== calCursor.getMonth()
+                  const isToday = sameDay(day, new Date())
+                  const isSelected = sameDay(day, calSelected)
+                  const hasConflict = dayEvents.some((ev) => ev.isConflict)
+                  const lunar = lunarLabel(day, { showLunar })
+                  const lunarMark = isLunarHighlight(day)
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`virt-day-cell ${outside ? 'outside' : ''} ${lunarMark ? 'lunar-highlight' : ''} ${isSelected ? 'selected' : ''} ${hasConflict ? 'has-conflict' : ''}`}
+                      onClick={() => { setCalSelected(day); setCalCursor(day) }}
+                    >
+                      <div className="date-heading">
+                        <span className={`day-number ${isToday ? 'today' : ''}`}>{day.getDate()}</span>
+                        {lunar && <span className="lunar-date">{lunar}</span>}
+                      </div>
+
+                      {dayEvents.length > 0 && (
+                        <>
+                          <div className="virt-day-blocks">
+                            {dayEvents.slice(0, 4).map((ev) => (
+                              <div
+                                key={ev.id}
+                                className={`virt-day-block ${ev.color} ${ev.isConflict ? 'conflict' : ''}`}
+                                title={`${ev.title} (${ev.time || ''}${ev.room ? ` · ${ev.room}` : ''})`}
+                              >
+                                <span className="virt-block-time">{ev.startTime || ev.time?.slice(0, 5) || ''}</span>
+                                <span className="virt-block-label">{ev.shortCode || ev.shortTitle}</span>
+                              </div>
+                            ))}
+                            {dayEvents.length > 4 && (
+                              <span className="more-events">+{dayEvents.length - 4}</span>
+                            )}
+                          </div>
+                          <div className="virt-mobile-bars" aria-hidden="true">
+                            {dayEvents.slice(0, 4).map((ev) => (
+                              <i key={ev.id} className={ev.color} />
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          ) : (
+            <WeekView cursor={calCursor} events={virtualEvents} selected={calSelected} onSelect={(d) => { setCalSelected(d); setCalCursor(d) }} showLunar={showLunar} />
+          )}
+        </div>
+
+        {/* Compact Inline Day Details Strip */}
+        <div className="virtual-day-strip">
+          <div className="virtual-day-strip-head">
+            <div>
+              <p className="eyebrow">CHI TIẾT NGÀY ĐANG CHỌN</p>
+              <h4>{dayFormatter.format(calSelected)}</h4>
+            </div>
+            <span className="count-badge">{selectedDayEvents.length}</span>
+          </div>
+
+          {selectedDayEvents.length > 0 ? (
+            <div className="virtual-day-strip-cards">
+              {selectedDayEvents.map((ev) => (
+                <article className={`virt-day-detail-card ${ev.color}`} key={ev.id}>
+                  <span className={`virt-detail-accent ${ev.color}`} aria-hidden="true" />
+                  <div className="virt-detail-body">
+                    <strong>{ev.title}</strong>
+                    <div className="virt-detail-meta">
+                      {ev.time && <span><Icon name="clock" size={13} /> {ev.time}</span>}
+                      {ev.room && <span><Icon name="pin" size={13} /> {ev.room}</span>}
                     </div>
-                  </article>
-                ))
-              ) : (
-                <div className="empty-state">
-                  <span><Icon name="book" size={24} /></span>
-                  <h4>Không có buổi học ảo</h4>
-                  <p>Chọn lớp học phần ở phía trên để xem lịch học dự kiến.</p>
-                </div>
-              )}
+                    {ev.isConflict && <p className="virtual-conflict-text">Trùng giờ trong ngày này</p>}
+                  </div>
+                </article>
+              ))}
             </div>
-          </aside>
+          ) : (
+            <p className="virtual-day-strip-empty">Không có buổi học ảo trong ngày này.</p>
+          )}
         </div>
       </div>
     </section>
