@@ -61,10 +61,15 @@ const CONSOLE_EXTRACTOR_SCRIPT = `(async () => {
     let srcDoc = (curDoc && curDoc.querySelector('#drpCourse') && curDoc.querySelector('input[name="__VIEWSTATE"]')) ? curDoc : baseDoc;
     const form = srcDoc.querySelector('#Form1') || srcDoc.querySelector('form') || srcDoc;
     const fd = new URLSearchParams();
-    form.querySelectorAll('input, select').forEach((el) => {
-      if (!el.name) return;
+    form.querySelectorAll('input, select, textarea').forEach((el) => {
+      if (!el.name || el.disabled) return;
+      if (el.tagName === 'SELECT') {
+        if (!el.options || el.options.length === 0 || el.selectedIndex < 0) return;
+        fd.set(el.name, el.value || '');
+        return;
+      }
       const t = (el.type || '').toLowerCase();
-      if (t === 'submit' || t === 'button' || t === 'image') return;
+      if (t === 'submit' || t === 'button' || t === 'image' || t === 'reset' || t === 'file') return;
       if ((t === 'checkbox' || t === 'radio') && !el.checked) return;
       fd.set(el.name, el.value || '');
     });
@@ -72,7 +77,7 @@ const CONSOLE_EXTRACTOR_SCRIPT = `(async () => {
     fd.set('__EVENTARGUMENT', '');
     fd.set('__LASTFOCUS', '');
     fd.set('drpCourse', opt.value);
-    if (fd.has('drpWeekDay')) fd.set('drpWeekDay', '0');
+    if (srcDoc.querySelector('select[name="drpWeekDay"] option[value="0"]')) fd.set('drpWeekDay', '0');
     const btnEl = srcDoc.querySelector('#btnViewCourseClass, input[name="btnViewCourseClass"]');
     fd.set('btnViewCourseClass', btnEl?.getAttribute('value') || btnEl?.value || 'Hiển thị lớp');
     console.log('[' + (i + 1) + '/' + courseOpts.length + '] Đang lấy:', opt.textContent.trim());
@@ -397,7 +402,7 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
         const totalClassesCount = (data.courses || []).reduce((sum, item) => sum + (item.classes?.length || 0), 0)
         setStatusNotice(
           data.partial
-            ? `Đã tải ${data.courses.length} môn (${totalClassesCount} lớp). Một số môn chưa kịp tải hết hoặc chưa mở lớp.`
+            ? `Đã tải ${data.courses.length} môn (${totalClassesCount} lớp). Một số môn chưa kịp tải hết hoặc chưa mở lớp.${data.warning ? ` (${data.warning})` : ''}`
             : `Đã trích xuất đủ ${data.courses.length} môn với ${totalClassesCount} lớp học phần.`
         )
       }

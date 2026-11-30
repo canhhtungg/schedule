@@ -240,3 +240,24 @@ test('fetchQldtSchedule defaults to first non-empty option when selected attribu
   assert.ok(seenUrls.some((u) => u.startsWith('http://')))
   assert.ok(seenUrls.some((u) => u.startsWith('https://')))
 })
+
+test('formFields omits disabled controls and empty selects to satisfy ASP.NET EventValidation', async () => {
+  const { formFields } = await import('../server/qldt.js')
+  const html = `<form>
+    <input type="hidden" name="__VIEWSTATE" value="vs1" />
+    <input type="text" name="disabledInput" value="nope" disabled="disabled" />
+    <select name="drpCourseMark"></select>
+    <select name="drpDisabled" disabled><option value="1" selected>One</option></select>
+    <select name="drpCourse"><option value="C1" selected>Course 1</option></select>
+    <input type="checkbox" name="chkKeep" value="1" checked="checked" />
+    <input type="checkbox" name="chkSkip" value="1" />
+  </form>`
+  const fields = formFields(html)
+  assert.equal(fields.get('__VIEWSTATE'), 'vs1')
+  assert.equal(fields.get('drpCourse'), 'C1')
+  assert.equal(fields.get('chkKeep'), '1')
+  assert.equal(fields.has('chkSkip'), false)
+  assert.equal(fields.has('disabledInput'), false)
+  assert.equal(fields.has('drpCourseMark'), false)
+  assert.equal(fields.has('drpDisabled'), false)
+})

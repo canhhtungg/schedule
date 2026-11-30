@@ -769,6 +769,7 @@ export async function fetchQldtStudyRegister(username, password, options = {}) {
   const allAcademicYears = new Set()
   const allFields = new Set()
   let partial = false
+  let lastCourseError = ''
 
   let currentPage = initialPage
   let currentParsed = initialParsed
@@ -807,14 +808,17 @@ export async function fetchQldtStudyRegister(username, password, options = {}) {
         }
         const postForCourse = async (sourcePage) => {
           const postUrl = resolveFormPostUrl(sourcePage.html, sourcePage.url)
-          const $btn = cheerio.load(sourcePage.html)
-          const btnVal = $btn('input[name="btnViewCourseClass"], #btnViewCourseClass').attr('value') || 'Hiển thị lớp'
+          const $src = cheerio.load(sourcePage.html)
+          const btnEl = $src('input[name="btnViewCourseClass"], #btnViewCourseClass').first()
+          const btnVal = btnEl.attr('value') || 'Hiển thị lớp'
           const form = formFields(sourcePage.html, false)
           form.set('__EVENTTARGET', '')
           form.set('__EVENTARGUMENT', '')
           form.set('__LASTFOCUS', '')
           form.set('drpCourse', option.value)
-          if (form.has('drpWeekDay')) form.set('drpWeekDay', '0')
+          if ($src('select[name="drpWeekDay"] option[value="0"]').length > 0) {
+            form.set('drpWeekDay', '0')
+          }
           form.set('btnViewCourseClass', btnVal)
 
           const res = await qldtRequest(
@@ -837,7 +841,8 @@ export async function fetchQldtStudyRegister(username, password, options = {}) {
           currentParsed = parseStudyRegisterPage(nextPage.html)
           classRows = currentParsed.registrationClasses
         } catch (err) {
-          // If one postback returned ErrorPage.html, try recovering from initialPage or fresh GET
+          lastCourseError = err?.message || String(err || '')
+          // If one postback returned ErrorPage.html, try recovering from initialPage
           try {
             const recoveredPage = currentPage !== initialPage
               ? await postForCourse(initialPage)
@@ -850,7 +855,8 @@ export async function fetchQldtStudyRegister(username, password, options = {}) {
               partial = true
               classRows = []
             }
-          } catch {
+          } catch (retryErr) {
+            lastCourseError = retryErr?.message || lastCourseError
             partial = true
             classRows = []
           }
@@ -960,5 +966,6 @@ export async function fetchQldtStudyRegister(username, password, options = {}) {
     courses,
     registeredClasses: initialParsed.registeredClasses,
     partial,
+    warning: partial && lastCourseError ? lastCourseError : '',
   }
 }

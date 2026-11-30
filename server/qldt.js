@@ -77,13 +77,31 @@ export function formFields(html, requireWebForms = true) {
   const fields = new URLSearchParams()
   const form = $('form').first()
   form.find('input[name]').each((_, input) => {
-    const type = ($(input).attr('type') || 'text').toLowerCase()
-    if (type !== 'submit' && type !== 'button' && type !== 'checkbox' && type !== 'radio') fields.set($(input).attr('name'), $(input).attr('value') || '')
+    const $input = $(input)
+    if ($input.attr('disabled') !== undefined) return
+    const type = ($input.attr('type') || 'text').toLowerCase()
+    if (type === 'submit' || type === 'button' || type === 'image' || type === 'reset' || type === 'file') return
+    if (type === 'checkbox' || type === 'radio') {
+      if ($input.attr('checked') === undefined) return
+      fields.set($input.attr('name'), $input.attr('value') ?? 'on')
+      return
+    }
+    fields.set($input.attr('name'), $input.attr('value') || '')
+  })
+  form.find('textarea[name]').each((_, textarea) => {
+    const $textarea = $(textarea)
+    if ($textarea.attr('disabled') !== undefined) return
+    fields.set($textarea.attr('name'), $textarea.text() || '')
   })
   form.find('select[name]').each((_, select) => {
-    const selected = $(select).find('option[selected]').first()
-    const fallback = $(select).find('option').first()
-    fields.set($(select).attr('name'), (selected.length ? selected : fallback).attr('value') || '')
+    const $select = $(select)
+    if ($select.attr('disabled') !== undefined) return
+    const options = $select.find('option')
+    if (!options.length) return
+    const selected = options.filter('[selected]').first()
+    const chosen = selected.length ? selected : options.first()
+    const val = chosen.attr('value')
+    fields.set($select.attr('name'), val !== undefined ? val : chosen.text().trim())
   })
   if (requireWebForms) {
     if (!fields.has('__VIEWSTATE')) {
