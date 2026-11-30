@@ -347,15 +347,27 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
     const cohortFiltered = selectedCohort === 'ALL'
       ? base
       : base.filter((cls) => !cls.cohort || cls.cohort === selectedCohort || cls.academicYear === selectedCohort)
-    return cohortFiltered.map((cls) => {
-      const isSelected = plansState.selectedClassIds.includes(cls.id)
-      const conflicts = wouldClassConflict(cls, selectedClasses)
-      return {
-        ...cls,
-        isSelected,
-        conflicts,
-      }
-    }).filter((cls) => !hideConflictingClasses || cls.isSelected || cls.conflicts.length === 0)
+    return cohortFiltered
+      .map((cls, idx) => {
+        const isSelected = plansState.selectedClassIds.includes(cls.id)
+        const conflicts = wouldClassConflict(cls, selectedClasses)
+        const conflictSessions = conflicts.reduce((sum, item) => sum + (item.count || 0), 0)
+        return {
+          ...cls,
+          isSelected,
+          conflicts,
+          _conflictSessions: conflictSessions,
+          _origIdx: idx,
+        }
+      })
+      .filter((cls) => !hideConflictingClasses || cls.isSelected || cls.conflicts.length === 0)
+      .sort((a, b) => {
+        const aHasConflict = a.conflicts.length > 0 ? 1 : 0
+        const bHasConflict = b.conflicts.length > 0 ? 1 : 0
+        if (aHasConflict !== bHasConflict) return aHasConflict - bHasConflict
+        if (a._conflictSessions !== b._conflictSessions) return a._conflictSessions - b._conflictSessions
+        return a._origIdx - b._origIdx
+      })
   }, [activeCourse, selectedCohort, plansState.selectedClassIds, selectedClasses, hideConflictingClasses])
 
   const updateSelectedIds = (nextIds, presetId = plansState.activePresetId) => {
@@ -949,7 +961,7 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
                             <div className="virtual-course-chip-top">
                               <span className="virtual-course-chip-title-wrap">
                                 <i className={`virt-color-dot ${colorToken}`} aria-hidden="true" />
-                                <strong className="virtual-course-chip-name">{course.courseName}</strong>
+                                <strong className="virtual-course-chip-name" title={course.courseName}>{course.courseName}</strong>
                               </span>
                               <span className="virtual-course-chip-tc">{course.credits || 0} TC</span>
                             </div>

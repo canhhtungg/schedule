@@ -455,19 +455,19 @@ body { color: var(--text); background: var(--page); }
 .virtual-term-dates { color: var(--text-soft); font-size: 11px; font-weight: 600; }
 .virtual-term-stats { color: var(--text); font-size: 11px; font-weight: 800; }
 
-.virtual-course-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+.virtual-course-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
 .virtual-course-chip {
   display: grid; gap: 5px; padding: 10px 11px; text-align: left; border-radius: 9px;
   border: 1px solid var(--border); background: var(--surface-subtle); color: var(--text);
-  transition: opacity .15s, border-color .15s, background .15s;
+  transition: opacity .15s, border-color .15s, background .15s; min-width: 0;
 }
 .virtual-course-chip.is-dimmed { opacity: 0.5; border-style: dashed; }
 .virtual-course-chip.is-dimmed:hover { opacity: 0.85; }
 .virtual-course-chip.is-chosen { opacity: 1; background: var(--surface); border-style: solid; border-color: var(--violet); }
 .virtual-course-chip.is-viewing { opacity: 1; box-shadow: 0 0 0 2px var(--violet); }
-.virtual-course-chip-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.virtual-course-chip-title-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.virtual-course-chip-name { font-size: 12px; line-height: 1.3; color: var(--text); }
+.virtual-course-chip-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.virtual-course-chip-title-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+.virtual-course-chip-name { font-size: 12px; line-height: 1.3; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .virtual-course-chip-tc { flex: 0 0 auto; padding: 1px 6px; border-radius: 5px; background: var(--surface-soft); color: var(--text-soft); font-size: 10px; font-weight: 800; }
 .virtual-course-chip-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10px; color: var(--text-soft); }
 .virtual-course-chip-status { font-weight: 700; color: var(--text-soft); }
