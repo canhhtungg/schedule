@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio'
+import { createHash } from 'node:crypto'
 import makeFetchCookie from 'fetch-cookie'
 import { CookieJar } from 'tough-cookie'
 import { parseTimetableHtml } from './parser.js'
@@ -187,6 +188,52 @@ function parseExport(result) {
   throw new QldtError('TIMETABLE_PARSE_FAILED', 'Đã đăng nhập nhưng chưa nhận diện được dữ liệu thời khóa biểu.', 502)
 }
 
+function md5Hex(value) {
+  return createHash('md5').update(value, 'utf8').digest('hex')
+}
+
+function usesClientMd5(html) {
+  return /onblur\s*=\s*["']?\s*md5\s*\(|CryptoJS\.MD5\s*\(|function\s+md5\s*\(/i.test(html || '')
+}
+
+function loginErrorDetail(html) {
+  const $ = cheerio.load(html || '')
+  return $('#lblErrorInfo').text().replace(/\s+/g, ' ').trim()
+}
+
+function resolveLoginPostUrl(html, pageUrl) {
+  const $ = cheerio.load(html || '')
+  const action = $('form').first().attr('action') || './Login.aspx'
+  try {
+    return new URL(action, pageUrl || LOGIN_URL).toString()
+  } catch {
+    return LOGIN_URL
+  }
+}
+
+async function submitLoginAttempt(fetchWithCookies, pageHtml, pageUrl, username, submittedPassword, limits) {
+  const postUrl = resolveLoginPostUrl(pageHtml, pageUrl)
+  const postOrigin = new URL(postUrl).origin
+  const loginForm = formFields(pageHtml)
+  loginForm.set('txtUserName', username)
+  loginForm.set('txtPassword', submittedPassword)
+  loginForm.set('btnSubmit', 'Đăng nhập')
+
+  try {
+    return await request(fetchWithCookies, postUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: postOrigin,
+        referer: pageUrl || LOGIN_URL,
+      },
+      body: loginForm,
+    }, limits)
+  } finally {
+    loginForm.set('txtPassword', '')
+  }
+}
+
 export async function loginQldt(username, password, options = {}) {
   const limits = {
     timeoutMs: options.timeoutMs || DEFAULT_TIMEOUT_MS,
@@ -196,28 +243,40 @@ export async function loginQldt(username, password, options = {}) {
   const fetchWithCookies = makeFetchCookie(options.fetchImpl || globalThis.fetch, jar)
 
   const loginPage = await request(fetchWithCookies, LOGIN_URL, { method: 'GET' }, limits)
-  const loginForm = formFields(loginPage.html)
-  loginForm.set('txtUserName', username)
-  // The live Web Forms page submits the entered password unchanged; hashing here
-  // would make the server hash an MD5 string a second time and reject valid users.
-  loginForm.set('txtPassword', password)
-  loginForm.set('btnSubmit', 'Đăng nhập')
+  const clientMd5 = usesClientMd5(loginPage.html)
+  const alreadyMd5 = /^[a-f0-9]{32}$/i.test(password)
+  const primaryPassword = clientMd5 && !alreadyMd5 ? md5Hex(password) : password
 
-  let loginResult
-  try {
-    loginResult = await request(fetchWithCookies, LOGIN_URL, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/x-www-form-urlencoded',
-        origin: BASE_URL,
-        referer: LOGIN_URL,
-      },
-      body: loginForm,
-    }, limits)
-  } finally {
-    loginForm.set('txtPassword', '')
+  let loginResult = await submitLoginAttempt(
+    fetchWithCookies,
+    loginPage.html,
+    loginPage.url || LOGIN_URL,
+    username,
+    primaryPassword,
+    limits
+  )
+
+  if (looksLikeLogin(loginResult.html) && clientMd5 && primaryPassword !== password) {
+    const $retry = cheerio.load(loginResult.html)
+    if ($retry('input[name="__VIEWSTATE"]').length > 0 && $retry('input[name="txtPassword"]').length > 0) {
+      loginResult = await submitLoginAttempt(
+        fetchWithCookies,
+        loginResult.html,
+        loginResult.url || LOGIN_URL,
+        username,
+        password,
+        limits
+      )
+    }
   }
-  if (looksLikeLogin(loginResult.html)) throw new QldtError('INVALID_CREDENTIALS', 'QLĐT từ chối tài khoản hoặc mật khẩu.', 401)
+
+  if (looksLikeLogin(loginResult.html)) {
+    const detail = loginErrorDetail(loginResult.html)
+    const message = detail
+      ? `QLĐT từ chối tài khoản hoặc mật khẩu (${detail}).`
+      : 'QLĐT từ chối tài khoản hoặc mật khẩu.'
+    throw new QldtError('INVALID_CREDENTIALS', message, 401)
+  }
   return { fetchWithCookies, loginResult, limits }
 }
 

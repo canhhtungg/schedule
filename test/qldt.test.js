@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import * as XLSX from '@e965/xlsx'
-import { fetchQldtSchedule, QldtError } from '../server/qldt.js'
+import { fetchQldtSchedule, loginQldt, QldtError } from '../server/qldt.js'
 
 const hidden = (state) => `<input type="hidden" name="__VIEWSTATE" value="${state}">
   <input type="hidden" name="__VIEWSTATEGENERATOR" value="GEN-${state}">
@@ -93,6 +94,60 @@ test('fails clearly when the timetable page has no semester dropdown', async () 
   await assert.rejects(fetchQldtSchedule('student', 'secret', { fetchImpl }), (error) => {
     assert.ok(error instanceof QldtError)
     assert.equal(error.code, 'SEMESTER_DROPDOWN_NOT_FOUND')
+    return true
+  })
+})
+
+test('loginQldt hashes password with MD5 when Login.aspx uses onblur md5 and retries raw on rejection', async () => {
+  const expectedMd5 = createHash('md5').update('secret', 'utf8').digest('hex')
+  const submittedPasswords = []
+
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET'
+    if (String(url).endsWith('/Login.aspx') && method === 'GET') {
+      return new Response(`<form>${hidden('login')}<input name="txtUserName"><input name="txtPassword" onblur="md5(this);"></form>`, { headers: { 'content-type': 'text/html' } })
+    }
+    const fields = new URLSearchParams(init.body)
+    submittedPasswords.push(fields.get('txtPassword'))
+    if (fields.get('txtPassword') === expectedMd5) {
+      return new Response('<span id="PageHeader1_lblUserFullName">Sinh viên</span>', { headers: { 'content-type': 'text/html' } })
+    }
+    return new Response(`<form>${hidden('login-2')}<input name="txtUserName"><input name="txtPassword" onblur="md5(this);"><span id="lblErrorInfo">Mật khẩu không đúng!</span></form>`, { headers: { 'content-type': 'text/html' } })
+  }
+
+  await loginQldt('student', 'secret', { fetchImpl })
+  assert.deepEqual(submittedPasswords, [expectedMd5])
+
+  // Also test fallback when server expects raw password despite onblur="md5(this);"
+  const fallbackPasswords = []
+  const fallbackFetch = async (url, init = {}) => {
+    const method = init.method || 'GET'
+    if (String(url).endsWith('/Login.aspx') && method === 'GET') {
+      return new Response(`<form>${hidden('login')}<input name="txtUserName"><input name="txtPassword" onblur="md5(this);"></form>`, { headers: { 'content-type': 'text/html' } })
+    }
+    const fields = new URLSearchParams(init.body)
+    fallbackPasswords.push(fields.get('txtPassword'))
+    if (fields.get('txtPassword') === 'secret') {
+      return new Response('<span id="PageHeader1_lblUserFullName">Sinh viên</span>', { headers: { 'content-type': 'text/html' } })
+    }
+    return new Response(`<form>${hidden('login-retry')}<input name="txtUserName"><input name="txtPassword" onblur="md5(this);"><span id="lblErrorInfo">Mật khẩu không đúng!</span></form>`, { headers: { 'content-type': 'text/html' } })
+  }
+
+  await loginQldt('student', 'secret', { fetchImpl: fallbackFetch })
+  assert.deepEqual(fallbackPasswords, [expectedMd5, 'secret'])
+
+  // Surfaces #lblErrorInfo detail when both attempts fail
+  const rejectFetch = async (url, init = {}) => {
+    if (String(url).endsWith('/Login.aspx') && (init.method || 'GET') === 'GET') {
+      return new Response(`<form>${hidden('login')}<input name="txtUserName"><input name="txtPassword" onblur="md5(this);"></form>`, { headers: { 'content-type': 'text/html' } })
+    }
+    return new Response(`<form>${hidden('login-fail')}<input name="txtUserName"><input name="txtPassword"><span id="lblErrorInfo">Mật khẩu không đúng!</span></form>`, { headers: { 'content-type': 'text/html' } })
+  }
+
+  await assert.rejects(loginQldt('student', 'wrong', { fetchImpl: rejectFetch }), (error) => {
+    assert.ok(error instanceof QldtError)
+    assert.equal(error.code, 'INVALID_CREDENTIALS')
+    assert.match(error.message, /Mật khẩu không đúng!/)
     return true
   })
 })
