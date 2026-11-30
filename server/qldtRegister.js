@@ -542,6 +542,43 @@ function ensureStudyRegisterSession(page) {
   }
 }
 
+async function warmUpSessionForStudyRegister(fetchWithCookies, loginResult, baseUrl, limits) {
+  const extraUrls = []
+  if (loginResult?.html) {
+    const $ = cheerio.load(loginResult.html)
+    $('frame[src], iframe[src]').each((_, el) => {
+      const src = $(el).attr('src')
+      if (!src) return
+      try {
+        extraUrls.push(new URL(src, loginResult.url || baseUrl).toString())
+      } catch {
+        // ignore invalid src
+      }
+    })
+  }
+  const homeUrl = `${baseUrl}/CMCSoft.IU.Web.Info/Home.aspx`
+  if (!extraUrls.includes(homeUrl) && loginResult?.url !== homeUrl) extraUrls.push(homeUrl)
+  extraUrls.push(`${baseUrl}/CMCSoft.IU.Web.Info/Reports/Form/StudentTimeTable.aspx`)
+
+  const discovered = []
+  for (const url of extraUrls.slice(0, 4)) {
+    try {
+      const res = await qldtRequest(
+        fetchWithCookies,
+        url,
+        { method: 'GET', headers: { referer: loginResult?.url || homeUrl } },
+        limits
+      )
+      for (const found of discoverStudyRegisterUrls(res, baseUrl)) {
+        if (!discovered.includes(found)) discovered.push(found)
+      }
+    } catch {
+      // best-effort warm-up only
+    }
+  }
+  return discovered
+}
+
 async function openInitialStudyRegister(username, password, options) {
   const baseCandidates = options.baseUrl
     ? [options.baseUrl]
@@ -566,31 +603,49 @@ async function openInitialStudyRegister(username, password, options) {
       return { fetchWithCookies, loginResult, limits, initialPage: loginResult }
     }
 
-    const candidateUrls = discoverStudyRegisterUrls(loginResult, baseUrl)
-    for (const targetUrl of candidateUrls) {
-      let page
-      try {
-        page = await qldtRequest(
-          fetchWithCookies,
-          targetUrl,
-          {
-            method: 'GET',
-            headers: { referer: loginResult.url || loginUrl || LOGIN_URL },
-          },
-          limits
-        )
-      } catch (error) {
-        lastError = error
-        continue
-      }
+    const tryCandidateUrls = async (urls, refererUrl) => {
+      let sawErrorPage = false
+      for (const targetUrl of urls) {
+        let page
+        try {
+          page = await qldtRequest(
+            fetchWithCookies,
+            targetUrl,
+            {
+              method: 'GET',
+              headers: { referer: refererUrl || loginResult.url || loginUrl || LOGIN_URL },
+            },
+            limits
+          )
+        } catch (error) {
+          lastError = error
+          continue
+        }
 
-      if (isStudyRegisterPage(page.html)) {
-        return { fetchWithCookies, loginResult, limits, initialPage: page }
+        if (isStudyRegisterPage(page.html)) {
+          return { page, sawErrorPage: false }
+        }
+        if (/ErrorPage/i.test(page.url || '')) sawErrorPage = true
+        try {
+          ensureStudyRegisterSession(page)
+        } catch (error) {
+          lastError = error
+        }
       }
-      try {
-        ensureStudyRegisterSession(page)
-      } catch (error) {
-        lastError = error
+      return { page: null, sawErrorPage }
+    }
+
+    const candidateUrls = discoverStudyRegisterUrls(loginResult, baseUrl)
+    const firstAttempt = await tryCandidateUrls(candidateUrls, loginResult.url || loginUrl)
+    if (firstAttempt.page) {
+      return { fetchWithCookies, loginResult, limits, initialPage: firstAttempt.page }
+    }
+
+    if (firstAttempt.sawErrorPage) {
+      const warmedUrls = await warmUpSessionForStudyRegister(fetchWithCookies, loginResult, baseUrl, limits)
+      const secondAttempt = await tryCandidateUrls(warmedUrls, `${baseUrl}/CMCSoft.IU.Web.Info/Home.aspx`)
+      if (secondAttempt.page) {
+        return { fetchWithCookies, loginResult, limits, initialPage: secondAttempt.page }
       }
     }
   }

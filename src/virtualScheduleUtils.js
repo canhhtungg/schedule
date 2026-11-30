@@ -338,3 +338,117 @@ export function parseImportedVirtualPlan(rawText) {
   }
   throw new TypeError('Không nhận diện được định dạng phương án hoặc danh mục lịch ảo.')
 }
+
+export function courseKey(course) {
+  if (!course) return ''
+  return `${course.academicYear || ''}|${course.field || ''}|${course.courseId || course.courseCode || course.courseName || ''}`
+}
+
+function isoToDayNumber(isoDate) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || ''))
+  if (!match) return null
+  return Math.floor(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) / 86_400_000)
+}
+
+export function getCourseDateBounds(course) {
+  const classes = Array.isArray(course?.classes) ? course.classes : []
+  let firstDate = ''
+  let lastDate = ''
+
+  for (const cls of classes) {
+    const classDates = Array.isArray(cls?.dates) && cls.dates.length
+      ? cls.dates
+      : (Array.isArray(cls?.sessions) ? cls.sessions.map((s) => s?.date).filter(Boolean) : [])
+
+    for (const date of classDates) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
+      if (!firstDate || date < firstDate) firstDate = date
+      if (!lastDate || date > lastDate) lastDate = date
+    }
+
+    if (Array.isArray(cls?.blocks)) {
+      for (const block of cls.blocks) {
+        if (block?.startDate && /^\d{4}-\d{2}-\d{2}$/.test(block.startDate)) {
+          if (!firstDate || block.startDate < firstDate) firstDate = block.startDate
+        }
+        if (block?.endDate && /^\d{4}-\d{2}-\d{2}$/.test(block.endDate)) {
+          if (!lastDate || block.endDate > lastDate) lastDate = block.endDate
+        }
+      }
+    }
+  }
+
+  return {
+    firstDate: firstDate || null,
+    lastDate: lastDate || null,
+  }
+}
+
+export function classifyCoursesIntoTerms(courses) {
+  const list = Array.isArray(courses) ? courses.filter(Boolean) : []
+  const enriched = list.map((course) => {
+    const bounds = getCourseDateBounds(course)
+    return {
+      course,
+      key: courseKey(course),
+      firstDate: bounds.firstDate,
+      lastDate: bounds.lastDate,
+      startDay: isoToDayNumber(bounds.firstDate),
+    }
+  })
+
+  const dated = enriched
+    .filter((item) => item.startDay !== null)
+    .sort((a, b) => a.startDay - b.startDay || (a.course.courseName || '').localeCompare(b.course.courseName || ''))
+  const undated = enriched.filter((item) => item.startDay === null)
+
+  let term1Items = []
+  let term2Items = []
+
+  if (dated.length > 0) {
+    const span = dated[dated.length - 1].startDay - dated[0].startDay
+    if (dated.length >= 2 && span >= 21) {
+      let bestGap = -1
+      let splitIdx = -1
+      for (let i = 0; i < dated.length - 1; i += 1) {
+        const gap = dated[i + 1].startDay - dated[i].startDay
+        if (gap > bestGap) {
+          bestGap = gap
+          splitIdx = i
+        }
+      }
+      if (bestGap >= 14 && splitIdx >= 0) {
+        term1Items = dated.slice(0, splitIdx + 1)
+        term2Items = dated.slice(splitIdx + 1)
+      } else {
+        term1Items = dated
+      }
+    } else {
+      term1Items = dated
+    }
+  }
+
+  const buildGroupMeta = (items, termNumber, label) => {
+    const startDate = items.map((i) => i.firstDate).filter(Boolean).sort()[0] || null
+    const endDate = items.map((i) => i.lastDate).filter(Boolean).sort().at(-1) || null
+    return {
+      termNumber,
+      label,
+      startDate,
+      endDate,
+      courses: items.map((i) => ({ ...i.course, firstDate: i.firstDate, lastDate: i.lastDate, termNumber })),
+    }
+  }
+
+  const termMap = new Map()
+  term1Items.forEach((i) => termMap.set(i.key, 1))
+  term2Items.forEach((i) => termMap.set(i.key, 2))
+  undated.forEach((i) => termMap.set(i.key, 0))
+
+  return {
+    term1: buildGroupMeta(term1Items, 1, 'Đợt học 1'),
+    term2: buildGroupMeta(term2Items, 2, 'Đợt học 2'),
+    unknown: buildGroupMeta(undated, 0, 'Chưa có lịch cụ thể'),
+    termMap,
+  }
+}

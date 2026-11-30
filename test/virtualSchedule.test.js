@@ -4,6 +4,7 @@ import { createVirtualAiScheduleHandler } from '../server/aiHandlers.js'
 import { buildVirtualAiSystemPrompt, parseVirtualAiResponse } from '../server/virtualAiSchedule.js'
 import {
   calculateTotalCredits,
+  classifyCoursesIntoTerms,
   findVirtualClassConflicts,
   mergeVirtualCatalog,
   parseImportedVirtualPlan,
@@ -189,4 +190,46 @@ test('virtual AI prompt annotates pairwise conflicts and parser validates real c
   assert.equal(res.statusCode, 200)
   assert.deepEqual(res.payload.selectedClassIds, ['cls-a1', 'cls-b2'])
   assert.equal(res.payload.totalCredits, 6)
+})
+
+test('classifyCoursesIntoTerms splits courses into term 1 and term 2 based on first session dates', () => {
+  const courses = [
+    {
+      courseId: 't2-1',
+      courseName: 'Môn Đợt 2A',
+      credits: 3,
+      classes: [{ id: '1', dates: ['2027-04-19', '2027-06-20'] }],
+    },
+    {
+      courseId: 't1-1',
+      courseName: 'Môn Đợt 1A',
+      credits: 3,
+      classes: [{ id: '2', dates: ['2027-02-15', '2027-04-10'] }],
+    },
+    {
+      courseId: 't1-2',
+      courseName: 'Môn Đợt 1B',
+      credits: 2,
+      classes: [{ id: '3', dates: ['2027-02-17', '2027-04-12'] }],
+    },
+    {
+      courseId: 't2-2',
+      courseName: 'Môn Đợt 2B',
+      credits: 3,
+      classes: [{ id: '4', dates: ['2027-04-21', '2027-06-25'] }],
+    },
+    {
+      courseId: 'nodate',
+      courseName: 'Môn chưa có lớp',
+      credits: 2,
+      classes: [],
+    },
+  ]
+
+  const grouped = classifyCoursesIntoTerms(courses)
+  assert.deepEqual(grouped.term1.courses.map((c) => c.courseId), ['t1-1', 't1-2'])
+  assert.deepEqual(grouped.term2.courses.map((c) => c.courseId), ['t2-1', 't2-2'])
+  assert.deepEqual(grouped.unknown.courses.map((c) => c.courseId), ['nodate'])
+  assert.equal(grouped.term1.startDate, '2027-02-15')
+  assert.equal(grouped.term2.startDate, '2027-04-19')
 })

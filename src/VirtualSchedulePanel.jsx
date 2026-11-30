@@ -5,6 +5,8 @@ import { eventsToIcs } from './scheduleUtils.js'
 import {
   buildScheduleSummaryLabel,
   calculateTotalCredits,
+  classifyCoursesIntoTerms,
+  courseKey,
   findVirtualClassConflicts,
   flattenCatalogClasses,
   mergeVirtualCatalog,
@@ -186,20 +188,35 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
     })
   }, [catalog, selectedCohort, selectedField, courseSearch])
 
+  const termClassification = useMemo(() => classifyCoursesIntoTerms(filteredCourses), [filteredCourses])
+
+  const termCredits = useMemo(() => {
+    let term1 = 0
+    let term2 = 0
+    for (const cls of selectedClasses) {
+      const matchedCourse = filteredCourses.find((course) => sameCourse(cls, course))
+      const tNum = matchedCourse ? termClassification.termMap.get(courseKey(matchedCourse)) : 0
+      const credits = Number(cls?.credits) || 0
+      if (tNum === 1) term1 += credits
+      else if (tNum === 2) term2 += credits
+    }
+    return { term1, term2 }
+  }, [selectedClasses, filteredCourses, termClassification])
+
   useEffect(() => {
     if (!filteredCourses.length) {
       setSelectedCourseKey('')
       return
     }
-    const exists = filteredCourses.some((course) => `${course.academicYear || ''}|${course.field || ''}|${course.courseId}` === selectedCourseKey)
+    const exists = filteredCourses.some((course) => courseKey(course) === selectedCourseKey)
     if (!exists) {
       const firstWithClasses = filteredCourses.find((course) => course.classes?.length > 0) || filteredCourses[0]
-      setSelectedCourseKey(`${firstWithClasses.academicYear || ''}|${firstWithClasses.field || ''}|${firstWithClasses.courseId}`)
+      setSelectedCourseKey(courseKey(firstWithClasses))
     }
   }, [filteredCourses, selectedCourseKey])
 
   const activeCourse = useMemo(
-    () => filteredCourses.find((course) => `${course.academicYear || ''}|${course.field || ''}|${course.courseId}` === selectedCourseKey) || null,
+    () => filteredCourses.find((course) => courseKey(course) === selectedCourseKey) || null,
     [filteredCourses, selectedCourseKey]
   )
 
@@ -583,7 +600,20 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
               </div>
             )}
 
-            {syncError && <p className="form-error" role="alert">{syncError}</p>}
+            {syncError && (
+              <div className="virtual-sync-error" role="alert">
+                <p className="form-error">{syncError}</p>
+                {syncTab === 'qldt' && (
+                  <button
+                    type="button"
+                    className="virt-link-btn"
+                    onClick={() => { setSyncTab('html'); setSyncError('') }}
+                  >
+                    Chuyển sang Dán HTML StudyRegister.aspx để nhập trực tiếp →
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="virtual-sync-footer">
               <button type="button" className="virt-btn virt-btn-ghost" onClick={() => setSyncOpen(false)} disabled={syncLoading}>
@@ -720,12 +750,14 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
             <select value={selectedCourseKey} onChange={(e) => setSelectedCourseKey(e.target.value)}>
               {!filteredCourses.length && <option value="">-- Chưa có môn học --</option>}
               {filteredCourses.map((course) => {
-                const key = `${course.academicYear || ''}|${course.field || ''}|${course.courseId}`
+                const key = courseKey(course)
                 const hasSelected = selectedClasses.some((item) => sameCourse(item, course))
                 const codeLabel = course.courseCode ? ` (${course.courseCode})` : ''
+                const termNum = termClassification.termMap.get(key)
+                const termPrefix = termNum === 1 || termNum === 2 ? `[Đợt ${termNum}] ` : ''
                 return (
                   <option key={key} value={key}>
-                    {hasSelected ? '✓ ' : ''}{course.courseName} ({course.credits || 0} TC){codeLabel}
+                    {hasSelected ? '✓ ' : ''}{termPrefix}{course.courseName} ({course.credits || 0} TC){codeLabel}
                   </option>
                 )
               })}
@@ -741,6 +773,74 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
             />
           </label>
         </div>
+
+        {/* 2-Term Visual Course Board (Dimmed until a class is chosen) */}
+        {filteredCourses.length > 0 && (
+          <div className="virtual-terms-board" aria-label="Danh sách môn học theo 2 đợt">
+            {[termClassification.term1, termClassification.term2, termClassification.unknown]
+              .filter((group) => group.courses.length > 0)
+              .map((group) => {
+                const chosenCount = group.courses.filter((course) => selectedClasses.some((item) => sameCourse(item, course))).length
+                const chosenCredits = group.courses.reduce((sum, course) => {
+                  const picked = selectedClasses.find((item) => sameCourse(item, course))
+                  return sum + (picked ? (Number(picked.credits) || Number(course.credits) || 0) : 0)
+                }, 0)
+                return (
+                  <div key={group.termNumber} className="virtual-term-group">
+                    <div className="virtual-term-head">
+                      <div className="virtual-term-title">
+                        <span className={`virtual-term-badge term-${group.termNumber}`}>{group.label}</span>
+                        {group.startDate && (
+                          <span className="virtual-term-dates">
+                            Bắt đầu từ {formatDisplayDateVi(group.startDate)}
+                            {group.endDate && group.endDate !== group.startDate ? ` – ${formatDisplayDateVi(group.endDate)}` : ''}
+                          </span>
+                        )}
+                      </div>
+                      <span className="virtual-term-stats">
+                        Đã chọn {chosenCount}/{group.courses.length} môn · {chosenCredits} TC
+                      </span>
+                    </div>
+
+                    <div className="virtual-course-grid">
+                      {group.courses.map((course) => {
+                        const key = courseKey(course)
+                        const chosenClass = selectedClasses.find((item) => sameCourse(item, course))
+                        const isChosen = Boolean(chosenClass)
+                        const isViewing = key === selectedCourseKey
+                        const classCodeBadge = chosenClass?.className?.match(/\(([^)]+)\)\s*$/)?.[1] || chosenClass?.className
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            className={`virtual-course-chip ${isChosen ? 'is-chosen' : 'is-dimmed'} ${isViewing ? 'is-viewing' : ''}`}
+                            onClick={() => setSelectedCourseKey(key)}
+                            aria-pressed={isViewing}
+                          >
+                            <div className="virtual-course-chip-top">
+                              <strong className="virtual-course-chip-name">{course.courseName}</strong>
+                              <span className="virtual-course-chip-tc">{course.credits || 0} TC</span>
+                            </div>
+                            <div className="virtual-course-chip-meta">
+                              <span>
+                                {[
+                                  course.courseCode,
+                                  course.firstDate ? `BĐ ${formatDisplayDateVi(course.firstDate)}` : '',
+                                ].filter(Boolean).join(' · ') || `${course.classes?.length || 0} lớp`}
+                              </span>
+                              <span className={`virtual-course-chip-status ${isChosen ? 'chosen' : ''}`}>
+                                {isChosen ? `✓ ${classCodeBadge}` : 'Chưa chọn lớp'}
+                              </span>
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )
+              })}
+          </div>
+        )}
 
         <div className="virtual-section-head">
           <div>
@@ -854,6 +954,11 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
             <span className={`virt-credit-pill ${totalCredits > maxCredit ? 'over' : ''}`}>
               Tổng tín chỉ: {totalCredits} / {maxCredit} TC
             </span>
+            {termClassification.term2.courses.length > 0 && (
+              <span className="virtual-code-pill">
+                Đợt 1: {termCredits.term1} TC · Đợt 2: {termCredits.term2} TC
+              </span>
+            )}
             {conflictSummary.conflicts.length > 0 ? (
               <span className="virt-badge-conflict">
                 {conflictSummary.conflicts.length} cặp trùng lịch

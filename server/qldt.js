@@ -281,6 +281,10 @@ export async function loginQldt(username, password, options = {}) {
     }
   }
 
+  if (/ErrorPage/i.test(loginResult.url || '')) {
+    throw new QldtError('UPSTREAM_ERROR_PAGE', 'QLĐT trả về trang lỗi hệ thống sau khi đăng nhập.', 502)
+  }
+
   if (looksLikeLogin(loginResult.html)) {
     const detail = loginErrorDetail(loginResult.html)
     const message = detail
@@ -293,19 +297,26 @@ export async function loginQldt(username, password, options = {}) {
 
 export async function fetchQldtSchedule(username, password, options = {}) {
   const { fetchWithCookies, loginResult, limits } = await loginQldt(username, password, options)
+  const startedAt = Date.now()
+  const totalBudgetMs = options.totalBudgetMs || 45_000
 
-  const timetablePage = await request(fetchWithCookies, TIMETABLE_URL, {
+  const fetchTimetablePage = () => request(fetchWithCookies, TIMETABLE_URL, {
     method: 'GET',
     headers: { referer: loginResult.url || LOGIN_URL },
   }, limits)
+
+  const timetablePage = await fetchTimetablePage()
   const ensureAuthenticatedPage = (page) => {
     if (looksLikeLogin(page.html) || /Login\.aspx|ErrorPage_PageNotExist/i.test(page.url)) {
       throw new QldtError('SESSION_REJECTED', 'Phiên đăng nhập QLĐT không hợp lệ hoặc đã bị chuyển hướng.', 401)
     }
+    if (/ErrorPage/i.test(page.url || '')) {
+      throw new QldtError('UPSTREAM_ERROR_PAGE', 'Trang thời khóa biểu QLĐT đang trả lỗi hệ thống (ErrorPage.html).', 502)
+    }
   }
   ensureAuthenticatedPage(timetablePage)
 
-  const semesters = rankSemesters(getSemesterOptions(timetablePage.html))
+  const semesters = rankSemesters(getSemesterOptions(timetablePage.html)).slice(0, 4)
   const postHeaders = {
     'content-type': 'application/x-www-form-urlencoded',
     origin: BASE_URL,
@@ -313,15 +324,32 @@ export async function fetchQldtSchedule(username, password, options = {}) {
   }
   const logger = options.logger || console
 
-  let currentHtml = timetablePage.html
+  let baseHtml = timetablePage.html
   let lastError = null
 
-  for (const semester of semesters) {
-    const semesterPage = await request(fetchWithCookies, TIMETABLE_URL, {
-      method: 'POST', headers: postHeaders,
-      body: configurePostbackForm(currentHtml, 'drpSemester', 'drpSemester', semester.value),
-    }, limits)
-    ensureAuthenticatedPage(semesterPage)
+  for (let sIdx = 0; sIdx < semesters.length; sIdx += 1) {
+    const semester = semesters[sIdx]
+    if (Date.now() - startedAt > totalBudgetMs) break
+
+    let currentHtml = baseHtml
+    let semesterPage
+    try {
+      semesterPage = await request(fetchWithCookies, TIMETABLE_URL, {
+        method: 'POST', headers: postHeaders,
+        body: configurePostbackForm(currentHtml, 'drpSemester', 'drpSemester', semester.value),
+      }, limits)
+      ensureAuthenticatedPage(semesterPage)
+    } catch (error) {
+      if (error instanceof QldtError && error.code === 'UPSTREAM_ERROR_PAGE' && sIdx < semesters.length - 1) {
+        lastError = error
+        const refreshed = await fetchTimetablePage()
+        ensureAuthenticatedPage(refreshed)
+        baseHtml = refreshed.html
+        continue
+      }
+      throw error
+    }
+
     currentHtml = semesterPage.html
     if (selectedOptionValue(currentHtml, 'drpSemester') !== semester.value) {
       throw new QldtError('SEMESTER_POSTBACK_FAILED', 'QLĐT không xác nhận học kỳ đã chọn.')
@@ -336,6 +364,7 @@ export async function fetchQldtSchedule(username, password, options = {}) {
 
     const terms = rankTerms(termOptions)
     for (const term of terms) {
+      if (Date.now() - startedAt > totalBudgetMs) break
       const termPage = await request(fetchWithCookies, TIMETABLE_URL, {
         method: 'POST', headers: postHeaders,
         body: configurePostbackForm(currentHtml, 'drpTerm', 'drpTerm', term.value),
