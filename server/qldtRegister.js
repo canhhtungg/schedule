@@ -526,6 +526,13 @@ function discoverStudyRegisterUrls(loginResult, baseUrl) {
   if (loginResult?.html) {
     const $ = cheerio.load(loginResult.html)
     $('a[href*="StudyRegister" i]').each((_, el) => add($(el).attr('href')))
+    $('a').each((_, el) => {
+      const text = clean($(el).text())
+      const href = $(el).attr('href') || ''
+      if (/đăng\s*ký\s*học/i.test(text) && href && !/^javascript:/i.test(href) && !/Report|Result|History/i.test(href)) {
+        add(href)
+      }
+    })
     const scriptMatches = loginResult.html.matchAll(/["']([^"']*StudyRegister\.aspx[^"']*)["']/gi)
     for (const match of scriptMatches) add(match[1])
   }
@@ -564,6 +571,7 @@ function ensureStudyRegisterSession(page) {
 
 async function warmUpSessionForStudyRegister(fetchWithCookies, loginResult, baseUrl, limits) {
   const extraUrls = []
+  let activeHomePage = loginResult
   if (loginResult?.html) {
     const $ = cheerio.load(loginResult.html)
     $('frame[src], iframe[src]').each((_, el) => {
@@ -578,9 +586,13 @@ async function warmUpSessionForStudyRegister(fetchWithCookies, loginResult, base
   }
   const homeUrl = `${baseUrl}/CMCSoft.IU.Web.Info/Home.aspx`
   if (!extraUrls.includes(homeUrl) && loginResult?.url !== homeUrl) extraUrls.push(homeUrl)
+  const lowerHomeUrl = `${baseUrl}/CMCSoft.IU.Web.info/Home.aspx`
+  if (!extraUrls.includes(lowerHomeUrl) && loginResult?.url !== lowerHomeUrl) extraUrls.push(lowerHomeUrl)
   extraUrls.push(`${baseUrl}/CMCSoft.IU.Web.Info/Reports/Form/StudentTimeTable.aspx`)
 
   const discovered = []
+  let directStudyRegisterPage = null
+
   for (const url of extraUrls.slice(0, 4)) {
     try {
       const res = await qldtRequest(
@@ -589,6 +601,13 @@ async function warmUpSessionForStudyRegister(fetchWithCookies, loginResult, base
         { method: 'GET', headers: { referer: loginResult?.url || homeUrl } },
         limits
       )
+      if (isStudyRegisterPage(res.html)) {
+        directStudyRegisterPage = res
+        break
+      }
+      if (/Home\.aspx/i.test(res.url || url) && res.html) {
+        activeHomePage = res
+      }
       for (const found of discoverStudyRegisterUrls(res, baseUrl)) {
         if (!discovered.includes(found)) discovered.push(found)
       }
@@ -596,7 +615,49 @@ async function warmUpSessionForStudyRegister(fetchWithCookies, loginResult, base
       // best-effort warm-up only
     }
   }
-  return discovered
+
+  // If Home.aspx uses a __doPostBack link for "Đăng ký học", trigger that postback directly
+  if (!directStudyRegisterPage && activeHomePage?.html) {
+    const $ = cheerio.load(activeHomePage.html)
+    let postbackTarget = ''
+    let postbackArg = ''
+    $('a[href*="__doPostBack"]').each((_, el) => {
+      const text = clean($(el).text())
+      const href = $(el).attr('href') || ''
+      if (/sinh\s*viên\s*đăng\s*ký\s*học|^đăng\s*ký\s*học$/i.test(text)) {
+        const m = href.match(/__doPostBack\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/i)
+        if (m) {
+          postbackTarget = m[1]
+          postbackArg = m[2]
+        }
+      }
+    })
+    if (postbackTarget) {
+      try {
+        const postUrl = resolveFormPostUrl(activeHomePage.html, activeHomePage.url || homeUrl)
+        const form = formFields(activeHomePage.html, false)
+        form.set('__EVENTTARGET', postbackTarget)
+        form.set('__EVENTARGUMENT', postbackArg)
+        const pbRes = await qldtRequest(
+          fetchWithCookies,
+          postUrl,
+          { method: 'POST', headers: buildPostHeaders(postUrl), body: form },
+          limits
+        )
+        if (isStudyRegisterPage(pbRes.html)) {
+          directStudyRegisterPage = pbRes
+        } else {
+          for (const found of discoverStudyRegisterUrls(pbRes, baseUrl)) {
+            if (!discovered.includes(found)) discovered.push(found)
+          }
+        }
+      } catch {
+        // ignore postback failure
+      }
+    }
+  }
+
+  return { discovered, directStudyRegisterPage }
 }
 
 async function openInitialStudyRegister(username, password, options) {
@@ -666,7 +727,15 @@ async function openInitialStudyRegister(username, password, options) {
       }
 
       if (firstAttempt.sawErrorPage) {
-        const warmedUrls = await warmUpSessionForStudyRegister(fetchWithCookies, loginResult, baseUrl, limits)
+        const { discovered: warmedUrls, directStudyRegisterPage } = await warmUpSessionForStudyRegister(
+          fetchWithCookies,
+          loginResult,
+          baseUrl,
+          limits
+        )
+        if (directStudyRegisterPage) {
+          return { fetchWithCookies, loginResult, limits, initialPage: directStudyRegisterPage }
+        }
         const secondAttempt = await tryCandidateUrls(warmedUrls, `${baseUrl}/CMCSoft.IU.Web.Info/Home.aspx`)
         if (secondAttempt.page) {
           return { fetchWithCookies, loginResult, limits, initialPage: secondAttempt.page }
@@ -736,29 +805,56 @@ export async function fetchQldtStudyRegister(username, password, options = {}) {
           partial = true
           break
         }
-        const postUrl = resolveFormPostUrl(currentPage.html, currentPage.url)
-        const form = formFields(currentPage.html)
-        form.set('__EVENTTARGET', '')
-        form.set('__EVENTARGUMENT', '')
-        form.set('__LASTFOCUS', '')
-        form.set('drpCourse', option.value)
-        if (form.has('drpWeekDay')) form.set('drpWeekDay', '0')
-        form.set('btnViewCourseClass', 'Hiển thị lớp')
+        const postForCourse = async (sourcePage) => {
+          const postUrl = resolveFormPostUrl(sourcePage.html, sourcePage.url)
+          const $btn = cheerio.load(sourcePage.html)
+          const btnVal = $btn('input[name="btnViewCourseClass"], #btnViewCourseClass').attr('value') || 'Hiển thị lớp'
+          const form = formFields(sourcePage.html, false)
+          form.set('__EVENTTARGET', '')
+          form.set('__EVENTARGUMENT', '')
+          form.set('__LASTFOCUS', '')
+          form.set('drpCourse', option.value)
+          if (form.has('drpWeekDay')) form.set('drpWeekDay', '0')
+          form.set('btnViewCourseClass', btnVal)
 
-        const nextPage = await qldtRequest(
-          fetchWithCookies,
-          postUrl,
-          {
-            method: 'POST',
-            headers: buildPostHeaders(postUrl),
-            body: form,
-          },
-          limits
-        )
-        ensureStudyRegisterSession(nextPage)
-        currentPage = nextPage
-        currentParsed = parseStudyRegisterPage(nextPage.html)
-        classRows = currentParsed.registrationClasses
+          const res = await qldtRequest(
+            fetchWithCookies,
+            postUrl,
+            {
+              method: 'POST',
+              headers: buildPostHeaders(postUrl),
+              body: form,
+            },
+            limits
+          )
+          ensureStudyRegisterSession(res)
+          return res
+        }
+
+        try {
+          const nextPage = await postForCourse(currentPage)
+          currentPage = nextPage
+          currentParsed = parseStudyRegisterPage(nextPage.html)
+          classRows = currentParsed.registrationClasses
+        } catch (err) {
+          // If one postback returned ErrorPage.html, try recovering from initialPage or fresh GET
+          try {
+            const recoveredPage = currentPage !== initialPage
+              ? await postForCourse(initialPage)
+              : null
+            if (recoveredPage) {
+              currentPage = recoveredPage
+              currentParsed = parseStudyRegisterPage(recoveredPage.html)
+              classRows = currentParsed.registrationClasses
+            } else {
+              partial = true
+              classRows = []
+            }
+          } catch {
+            partial = true
+            classRows = []
+          }
+        }
       }
 
       if (classRows.length > 0) {

@@ -38,21 +38,34 @@ const CONSOLE_EXTRACTOR_SCRIPT = `(async () => {
   if (!doc0) { alert('Hãy mở trang Đăng ký học (StudyRegister.aspx) trên QLĐT rồi chạy lại lệnh này!'); return; }
   const cleanHtml = (html) => {
     const d = new DOMParser().parseFromString(html, 'text/html');
+    if (!d.querySelector('#drpCourse')) return '';
     d.querySelectorAll('input[name^="__VIEWSTATE"], input[name="__EVENTVALIDATION"], script, style').forEach((el) => el.remove());
-    return '<title>' + (d.title || 'StudyRegister') + '</title>' + (d.querySelector('#Form1')?.outerHTML || d.body.innerHTML);
+    return '<title>' + (d.title || 'StudyRegister') + '</title>' + (d.querySelector('#Form1')?.outerHTML || d.body?.innerHTML || '');
   };
-  let curHtml = new XMLSerializer().serializeToString(doc0);
+  const initHtml = doc0.documentElement ? doc0.documentElement.outerHTML : new XMLSerializer().serializeToString(doc0);
+  let baseDoc = doc0;
   let curDoc = doc0;
-  const postUrl = new URL(curDoc.querySelector('#Form1')?.getAttribute('action') || './StudyRegister.aspx', doc0.URL).href;
-  const courseOpts = [...curDoc.querySelectorAll('#drpCourse option')].filter((o) => o.value && o.value !== '0' && o.value !== '-1');
-  const pages = [cleanHtml(curHtml)];
+  const form0 = doc0.querySelector('#Form1') || doc0.querySelector('form');
+  const postUrl = new URL(form0?.getAttribute('action') || './StudyRegister.aspx', doc0.URL).href;
+  const courseOpts = [...doc0.querySelectorAll('#drpCourse option')].filter((o) => o.value && o.value !== '0' && o.value !== '-1');
+  const initialSelected = doc0.querySelector('#drpCourse')?.value || '';
+  const pages = [];
+  const initCleaned = cleanHtml(initHtml);
+  if (initCleaned) pages.push(initCleaned);
   for (let i = 0; i < courseOpts.length; i++) {
     const opt = courseOpts[i];
-    const form = curDoc.querySelector('#Form1') || curDoc.forms[0];
+    if (opt.value === initialSelected && doc0.querySelectorAll('#gridRegistration tr').length > 1) {
+      console.log('[' + (i + 1) + '/' + courseOpts.length + '] Đã có sẵn trên trang:', opt.textContent.trim());
+      continue;
+    }
+    let srcDoc = (curDoc && curDoc.querySelector('#drpCourse') && curDoc.querySelector('input[name="__VIEWSTATE"]')) ? curDoc : baseDoc;
+    const form = srcDoc.querySelector('#Form1') || srcDoc.querySelector('form') || srcDoc;
     const fd = new URLSearchParams();
     form.querySelectorAll('input, select').forEach((el) => {
-      if (!el.name || el.type === 'submit' || el.type === 'button' || el.type === 'image') return;
-      if ((el.type === 'checkbox' || el.type === 'radio') && !el.checked) return;
+      if (!el.name) return;
+      const t = (el.type || '').toLowerCase();
+      if (t === 'submit' || t === 'button' || t === 'image') return;
+      if ((t === 'checkbox' || t === 'radio') && !el.checked) return;
       fd.set(el.name, el.value || '');
     });
     fd.set('__EVENTTARGET', '');
@@ -60,12 +73,28 @@ const CONSOLE_EXTRACTOR_SCRIPT = `(async () => {
     fd.set('__LASTFOCUS', '');
     fd.set('drpCourse', opt.value);
     if (fd.has('drpWeekDay')) fd.set('drpWeekDay', '0');
-    fd.set('btnViewCourseClass', 'Hiển thị lớp');
+    const btnEl = srcDoc.querySelector('#btnViewCourseClass, input[name="btnViewCourseClass"]');
+    fd.set('btnViewCourseClass', btnEl?.getAttribute('value') || btnEl?.value || 'Hiển thị lớp');
     console.log('[' + (i + 1) + '/' + courseOpts.length + '] Đang lấy:', opt.textContent.trim());
-    const res = await fetch(postUrl, { method: 'POST', body: fd, credentials: 'include' });
-    curHtml = await res.text();
-    curDoc = new DOMParser().parseFromString(curHtml, 'text/html');
-    pages.push(cleanHtml(curHtml));
+    try {
+      const res = await fetch(postUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: fd.toString(),
+        credentials: 'include',
+      });
+      const nextHtml = await res.text();
+      const nextDoc = new DOMParser().parseFromString(nextHtml, 'text/html');
+      if (nextDoc.querySelector('#drpCourse')) {
+        curDoc = nextDoc;
+        const cleaned = cleanHtml(nextHtml);
+        if (cleaned) pages.push(cleaned);
+      } else {
+        console.warn('Bỏ qua phản hồi không hợp lệ ở môn:', opt.textContent.trim(), res.url);
+      }
+    } catch (err) {
+      console.warn('Lỗi khi tải môn:', opt.textContent.trim(), err);
+    }
   }
   const out = pages.join('\\n<!-- KMA_PAGE_SPLIT -->\\n');
   window.__kmaRegisterHtml = out;
@@ -76,16 +105,16 @@ const CONSOLE_EXTRACTOR_SCRIPT = `(async () => {
   if (!copied) {
     try { await navigator.clipboard.writeText(out); copied = true; } catch {}
   }
-  if (copied) {
-    alert('Đã lấy xong ' + courseOpts.length + ' môn và copy vào clipboard! Quay lại KMA Planner và dán (Ctrl+V).');
-  } else {
-    const b = new Blob([out], { type: 'text/plain;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(b);
-    a.download = 'study-register-all.html';
-    a.click();
-    alert('Đã tải về file study-register-all.html (' + courseOpts.length + ' môn)! Mở file, copy toàn bộ nội dung và dán vào KMA Planner.');
-  }
+  const ta = document.createElement('textarea');
+  ta.value = out;
+  ta.style.cssText = 'position:fixed;top:12px;right:12px;width:360px;height:130px;z-index:999999;border:3px solid #4f46e5;border-radius:8px;padding:8px;background:#fff;color:#111;font-size:12px;box-shadow:0 10px 25px rgba(0,0,0,.35);';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  try { if (!copied && document.execCommand('copy')) copied = true; } catch {}
+  alert(copied
+    ? ('Đã lấy xong ' + pages.length + ' trang môn học và copy vào clipboard! Quay lại KMA Planner nhấn Ctrl+V.')
+    : ('Đã lấy xong ' + pages.length + ' trang môn học! Nội dung đã được bôi đen ở ô góc phải màn hình, bạn nhấn Ctrl+C rồi dán vào KMA Planner.'));
 })();`
 
 function formatDisplayDateVi(isoDate) {

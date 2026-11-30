@@ -86,8 +86,8 @@ export function formFields(html, requireWebForms = true) {
     fields.set($(select).attr('name'), (selected.length ? selected : fallback).attr('value') || '')
   })
   if (requireWebForms) {
-    for (const required of ['__VIEWSTATE', '__VIEWSTATEGENERATOR', '__EVENTVALIDATION']) {
-      if (!fields.has(required)) throw new QldtError('UPSTREAM_FORM_CHANGED', `QLĐT không còn cung cấp trường ${required}.`, 502)
+    if (!fields.has('__VIEWSTATE')) {
+      throw new QldtError('UPSTREAM_FORM_CHANGED', 'QLĐT không còn cung cấp trường __VIEWSTATE.', 502)
     }
   }
   return fields
