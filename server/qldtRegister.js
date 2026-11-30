@@ -242,6 +242,9 @@ export function isStudyRegisterPage(html) {
     || $('#gridRegistration').length > 0
     || $('#lblStudent').length > 0
     || $('#hidSemester').length > 0
+    || $('select[name="drpAcademicYear"]').length > 0
+    || $('input[name="btnViewCourseClass"]').length > 0
+    || $('form[action*="StudyRegister.aspx" i]').length > 0
   )
 }
 
@@ -470,6 +473,59 @@ function buildPostHeaders(postUrl) {
   }
 }
 
+function describeUnexpectedPage(page) {
+  const html = page?.html || ''
+  const $ = cheerio.load(html)
+  const alertMatch = html.match(/alert\(\s*(['"])([\s\S]*?)\1\s*\)/i)
+  const alertText = alertMatch ? clean(alertMatch[2]) : ''
+  const errorInfo = clean($('#lblErrorInfo').text() || $('#lblMessage').text() || $('.cssPageTitle').text())
+  const titleText = clean($('title').text())
+  let pathInfo = ''
+  try {
+    if (page?.url) pathInfo = new URL(page.url).pathname
+  } catch {
+    pathInfo = ''
+  }
+  const detail = errorInfo || alertText || titleText
+  if (detail && pathInfo) return `${detail} (${pathInfo})`
+  return detail || pathInfo || ''
+}
+
+function discoverStudyRegisterUrls(loginResult, baseUrl) {
+  const urls = []
+  const add = (candidate) => {
+    if (!candidate) return
+    try {
+      const resolved = new URL(candidate, loginResult?.url || `${baseUrl}/CMCSoft.IU.Web.Info/Home.aspx`).toString()
+      if (!urls.includes(resolved)) urls.push(resolved)
+    } catch {
+      // ignore invalid href
+    }
+  }
+
+  if (loginResult?.html) {
+    const $ = cheerio.load(loginResult.html)
+    $('a[href*="StudyRegister" i]').each((_, el) => add($(el).attr('href')))
+    const scriptMatches = loginResult.html.matchAll(/["']([^"']*StudyRegister\.aspx[^"']*)["']/gi)
+    for (const match of scriptMatches) add(match[1])
+  }
+
+  let origin = baseUrl
+  try {
+    if (loginResult?.url) origin = new URL(loginResult.url).origin
+  } catch {
+    // keep baseUrl
+  }
+
+  add(`${origin}/CMCSoft.IU.Web.info/StudyRegister/StudyRegister.aspx`)
+  add(`${origin}/CMCSoft.IU.Web.Info/StudyRegister/StudyRegister.aspx`)
+  if (origin !== baseUrl) {
+    add(`${baseUrl}/CMCSoft.IU.Web.info/StudyRegister/StudyRegister.aspx`)
+    add(`${baseUrl}/CMCSoft.IU.Web.Info/StudyRegister/StudyRegister.aspx`)
+  }
+  return urls
+}
+
 function ensureStudyRegisterSession(page) {
   if (/Login\.aspx|ErrorPage_PageNotExist/i.test(page.url || '')) {
     throw new QldtError('SESSION_REJECTED', 'Phiên đăng nhập QLĐT không hợp lệ hoặc đã bị chuyển hướng.', 401)
@@ -478,26 +534,75 @@ function ensureStudyRegisterSession(page) {
     if (looksLikeLogin(page.html)) {
       throw new QldtError('SESSION_REJECTED', 'Phiên đăng nhập QLĐT không hợp lệ hoặc đã bị chuyển hướng.', 401)
     }
-    throw new QldtError('STUDY_REGISTER_UNAVAILABLE', 'Không thể mở trang Đăng ký học (StudyRegister.aspx) trên QLĐT.', 502)
+    const detail = describeUnexpectedPage(page)
+    const msg = detail
+      ? `Không thể mở trang Đăng ký học trên QLĐT: ${detail}`
+      : 'Không thể mở trang Đăng ký học (StudyRegister.aspx) trên QLĐT.'
+    throw new QldtError('STUDY_REGISTER_UNAVAILABLE', msg, 502)
   }
 }
 
+async function openInitialStudyRegister(username, password, options) {
+  const baseCandidates = options.baseUrl
+    ? [options.baseUrl]
+    : ['https://qldt.actvn.edu.vn', BASE_URL]
+
+  let lastError = null
+
+  for (const baseUrl of baseCandidates) {
+    let auth
+    try {
+      auth = await loginQldt(username, password, { ...options, baseUrl })
+    } catch (error) {
+      if (error instanceof QldtError && error.code === 'INVALID_CREDENTIALS') {
+        throw error
+      }
+      lastError = error
+      continue
+    }
+
+    const { fetchWithCookies, loginResult, limits, loginUrl } = auth
+    if (isStudyRegisterPage(loginResult.html)) {
+      return { fetchWithCookies, loginResult, limits, initialPage: loginResult }
+    }
+
+    const candidateUrls = discoverStudyRegisterUrls(loginResult, baseUrl)
+    for (const targetUrl of candidateUrls) {
+      let page
+      try {
+        page = await qldtRequest(
+          fetchWithCookies,
+          targetUrl,
+          {
+            method: 'GET',
+            headers: { referer: loginResult.url || loginUrl || LOGIN_URL },
+          },
+          limits
+        )
+      } catch (error) {
+        lastError = error
+        continue
+      }
+
+      if (isStudyRegisterPage(page.html)) {
+        return { fetchWithCookies, loginResult, limits, initialPage: page }
+      }
+      try {
+        ensureStudyRegisterSession(page)
+      } catch (error) {
+        lastError = error
+      }
+    }
+  }
+
+  throw lastError || new QldtError('STUDY_REGISTER_UNAVAILABLE', 'Không thể mở trang Đăng ký học (StudyRegister.aspx) trên QLĐT.', 502)
+}
+
 export async function fetchQldtStudyRegister(username, password, options = {}) {
-  const { fetchWithCookies, loginResult, limits } = await loginQldt(username, password, options)
+  const { fetchWithCookies, limits, initialPage } = await openInitialStudyRegister(username, password, options)
   const totalBudgetMs = options.totalBudgetMs || 50_000
   const startedAt = Date.now()
   const logger = options.logger || console
-
-  const initialPage = await qldtRequest(
-    fetchWithCookies,
-    STUDY_REGISTER_URL,
-    {
-      method: 'GET',
-      headers: { referer: loginResult.url || LOGIN_URL },
-    },
-    limits
-  )
-  ensureStudyRegisterSession(initialPage)
 
   const initialParsed = parseStudyRegisterPage(initialPage.html)
   if (!initialParsed.courseOptions.length && initialParsed.errorInfo) {

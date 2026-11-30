@@ -125,11 +125,11 @@ function semesterRank(option) {
   return [Number(match[3]), Number(match[2]), Number(match[1])]
 }
 
-function chooseLatestSemester(options) {
+function rankSemesters(options) {
   if (!options.length) throw new QldtError('SEMESTER_DROPDOWN_NOT_FOUND', 'Không tìm thấy danh sách học kỳ trên QLĐT.')
   const ranked = options.map((option) => ({ ...option, rank: semesterRank(option) }))
   if (ranked.some((option) => !option.rank)) {
-    if (ranked.length === 1) return ranked[0]
+    if (ranked.length === 1) return ranked
     throw new QldtError('SEMESTER_LABEL_UNRECOGNIZED', 'Không nhận diện được định dạng học kỳ do QLĐT cung cấp.')
   }
   return ranked.sort((a, b) => {
@@ -137,16 +137,24 @@ function chooseLatestSemester(options) {
       if (a.rank[index] !== b.rank[index]) return b.rank[index] - a.rank[index]
     }
     return 0
-  })[0]
+  })
 }
 
-function chooseLatestTerm(options) {
+function chooseLatestSemester(options) {
+  return rankSemesters(options)[0]
+}
+
+function rankTerms(options) {
   if (!options.length) throw new QldtError('TERM_DROPDOWN_NOT_FOUND', 'Không tìm thấy danh sách đợt học sau khi chọn học kỳ trên QLĐT.')
   const ranked = options.map((option, index) => {
     const match = `${option.label} ${option.value}`.match(/\d+/)
     return { ...option, rank: match ? Number(match[0]) : index }
   })
-  return ranked.sort((a, b) => b.rank - a.rank)[0]
+  return ranked.sort((a, b) => b.rank - a.rank)
+}
+
+function chooseLatestTerm(options) {
+  return rankTerms(options)[0]
 }
 
 function configureExportForm(html, semesterValue, termValue) {
@@ -239,10 +247,13 @@ export async function loginQldt(username, password, options = {}) {
     timeoutMs: options.timeoutMs || DEFAULT_TIMEOUT_MS,
     maxBodyBytes: options.maxBodyBytes || DEFAULT_MAX_BODY_BYTES,
   }
+  const baseUrl = options.baseUrl || BASE_URL
+  const loginUrl = `${baseUrl}/CMCSoft.IU.Web.Info/Login.aspx`
   const jar = new CookieJar()
   const fetchWithCookies = makeFetchCookie(options.fetchImpl || globalThis.fetch, jar)
 
-  const loginPage = await request(fetchWithCookies, LOGIN_URL, { method: 'GET' }, limits)
+  const loginPage = await request(fetchWithCookies, loginUrl, { method: 'GET' }, limits)
+  const effectiveLoginUrl = loginPage.url || loginUrl
   const clientMd5 = usesClientMd5(loginPage.html)
   const alreadyMd5 = /^[a-f0-9]{32}$/i.test(password)
   const primaryPassword = clientMd5 && !alreadyMd5 ? md5Hex(password) : password
@@ -250,7 +261,7 @@ export async function loginQldt(username, password, options = {}) {
   let loginResult = await submitLoginAttempt(
     fetchWithCookies,
     loginPage.html,
-    loginPage.url || LOGIN_URL,
+    effectiveLoginUrl,
     username,
     primaryPassword,
     limits
@@ -262,7 +273,7 @@ export async function loginQldt(username, password, options = {}) {
       loginResult = await submitLoginAttempt(
         fetchWithCookies,
         loginResult.html,
-        loginResult.url || LOGIN_URL,
+        loginResult.url || effectiveLoginUrl,
         username,
         password,
         limits
@@ -277,7 +288,7 @@ export async function loginQldt(username, password, options = {}) {
       : 'QLĐT từ chối tài khoản hoặc mật khẩu.'
     throw new QldtError('INVALID_CREDENTIALS', message, 401)
   }
-  return { fetchWithCookies, loginResult, limits }
+  return { fetchWithCookies, loginResult, limits, baseUrl, loginUrl: effectiveLoginUrl }
 }
 
 export async function fetchQldtSchedule(username, password, options = {}) {
@@ -294,39 +305,67 @@ export async function fetchQldtSchedule(username, password, options = {}) {
   }
   ensureAuthenticatedPage(timetablePage)
 
-  const semester = chooseLatestSemester(getSemesterOptions(timetablePage.html))
+  const semesters = rankSemesters(getSemesterOptions(timetablePage.html))
   const postHeaders = {
     'content-type': 'application/x-www-form-urlencoded',
     origin: BASE_URL,
     referer: TIMETABLE_URL,
   }
-  const semesterPage = await request(fetchWithCookies, TIMETABLE_URL, {
-    method: 'POST', headers: postHeaders,
-    body: configurePostbackForm(timetablePage.html, 'drpSemester', 'drpSemester', semester.value),
-  }, limits)
-  ensureAuthenticatedPage(semesterPage)
-  if (selectedOptionValue(semesterPage.html, 'drpSemester') !== semester.value) {
-    throw new QldtError('SEMESTER_POSTBACK_FAILED', 'QLĐT không xác nhận học kỳ đã chọn.')
-  }
-
-  const term = chooseLatestTerm(getTermOptions(semesterPage.html))
-  const termPage = await request(fetchWithCookies, TIMETABLE_URL, {
-    method: 'POST', headers: postHeaders,
-    body: configurePostbackForm(semesterPage.html, 'drpTerm', 'drpTerm', term.value),
-  }, limits)
-  ensureAuthenticatedPage(termPage)
-  if (selectedOptionValue(termPage.html, 'drpTerm') !== term.value) {
-    throw new QldtError('TERM_POSTBACK_FAILED', 'QLĐT không xác nhận đợt học đã chọn.')
-  }
-
   const logger = options.logger || console
-  logger.info('[qldt] Selected schedule period', JSON.stringify({ semester: semester.label, term: term.label }))
-  const exported = await request(fetchWithCookies, TIMETABLE_URL, {
-    method: 'POST', headers: postHeaders,
-    body: configureExportForm(termPage.html, semester.value, term.value),
-  }, limits)
-  ensureAuthenticatedPage(exported)
-  const events = parseExport(exported)
-  logger.info('[qldt] Schedule export succeeded', JSON.stringify({ semester: semester.label, term: term.label, eventCount: events.length }))
-  return events
+
+  let currentHtml = timetablePage.html
+  let lastError = null
+
+  for (const semester of semesters) {
+    const semesterPage = await request(fetchWithCookies, TIMETABLE_URL, {
+      method: 'POST', headers: postHeaders,
+      body: configurePostbackForm(currentHtml, 'drpSemester', 'drpSemester', semester.value),
+    }, limits)
+    ensureAuthenticatedPage(semesterPage)
+    currentHtml = semesterPage.html
+    if (selectedOptionValue(currentHtml, 'drpSemester') !== semester.value) {
+      throw new QldtError('SEMESTER_POSTBACK_FAILED', 'QLĐT không xác nhận học kỳ đã chọn.')
+    }
+
+    const termOptions = getTermOptions(currentHtml)
+    if (!termOptions.length) {
+      logger.info('[qldt] Semester has no term options yet, trying earlier semester', JSON.stringify({ semester: semester.label }))
+      lastError = new QldtError('TERM_DROPDOWN_NOT_FOUND', 'Không tìm thấy danh sách đợt học sau khi chọn học kỳ trên QLĐT.')
+      continue
+    }
+
+    const terms = rankTerms(termOptions)
+    for (const term of terms) {
+      const termPage = await request(fetchWithCookies, TIMETABLE_URL, {
+        method: 'POST', headers: postHeaders,
+        body: configurePostbackForm(currentHtml, 'drpTerm', 'drpTerm', term.value),
+      }, limits)
+      ensureAuthenticatedPage(termPage)
+      currentHtml = termPage.html
+      if (selectedOptionValue(currentHtml, 'drpTerm') !== term.value) {
+        throw new QldtError('TERM_POSTBACK_FAILED', 'QLĐT không xác nhận đợt học đã chọn.')
+      }
+
+      logger.info('[qldt] Selected schedule period', JSON.stringify({ semester: semester.label, term: term.label }))
+      const exported = await request(fetchWithCookies, TIMETABLE_URL, {
+        method: 'POST', headers: postHeaders,
+        body: configureExportForm(currentHtml, semester.value, term.value),
+      }, limits)
+      ensureAuthenticatedPage(exported)
+
+      try {
+        const events = parseExport(exported)
+        logger.info('[qldt] Schedule export succeeded', JSON.stringify({ semester: semester.label, term: term.label, eventCount: events.length }))
+        return events
+      } catch (error) {
+        if (error instanceof QldtError && error.code === 'TIMETABLE_PARSE_FAILED') {
+          lastError = error
+          continue
+        }
+        throw error
+      }
+    }
+  }
+
+  throw lastError || new QldtError('TERM_DROPDOWN_NOT_FOUND', 'Không tìm thấy danh sách đợt học sau khi chọn học kỳ trên QLĐT.')
 }

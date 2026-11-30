@@ -151,3 +151,51 @@ test('loginQldt hashes password with MD5 when Login.aspx uses onblur md5 and ret
     return true
   })
 })
+
+test('falls back to an earlier semester when the newest semester has no drpTerm options yet', async () => {
+  const pageHtml = ({ state, selectedSemester, terms, selectedTerm }) => {
+    const semesters = [
+      ['next', '2_2026_2027'],
+      ['curr', '1_2026_2027'],
+    ].map(([value, label]) => `<option value="${value}"${value === selectedSemester ? ' selected' : ''}>${label}</option>`).join('')
+    const termHtml = terms
+      .map(([value, label]) => `<option value="${value}"${value === selectedTerm ? ' selected' : ''}>${label}</option>`)
+      .join('')
+    return `<html><form>${hidden(state)}
+      <select name="drpSemester">${semesters}</select>
+      <select name="drpTerm">${termHtml}</select>
+      <select name="drpType"><option value="A" selected>Hiển thị theo học phần</option></select>
+      <input type="submit" name="btnView" value="Xuất file Excel">
+    </form></html>`
+  }
+
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET'
+    if (String(url).endsWith('/Login.aspx') && method === 'GET') {
+      return new Response(`<form>${hidden('login')}<input name="txtUserName"><input name="txtPassword"></form>`, { headers: { 'content-type': 'text/html' } })
+    }
+    if (String(url).endsWith('/Login.aspx')) {
+      return new Response('<span id="PageHeader1_lblUserFullName">Sinh viên</span>', { headers: { 'content-type': 'text/html' } })
+    }
+    if (method === 'GET') {
+      return new Response(pageHtml({ state: 's0', selectedSemester: 'next', terms: [] }), { headers: { 'content-type': 'text/html' } })
+    }
+    const fields = new URLSearchParams(init.body)
+    if (fields.get('__EVENTTARGET') === 'drpSemester' && fields.get('drpSemester') === 'next') {
+      return new Response(pageHtml({ state: 's1', selectedSemester: 'next', terms: [] }), { headers: { 'content-type': 'text/html' } })
+    }
+    if (fields.get('__EVENTTARGET') === 'drpSemester' && fields.get('drpSemester') === 'curr') {
+      return new Response(pageHtml({ state: 's2', selectedSemester: 'curr', terms: [['1', '1']], selectedTerm: '1' }), { headers: { 'content-type': 'text/html' } })
+    }
+    if (fields.get('__EVENTTARGET') === 'drpTerm') {
+      return new Response(pageHtml({ state: 's3', selectedSemester: 'curr', terms: [['1', '1']], selectedTerm: '1' }), { headers: { 'content-type': 'text/html' } })
+    }
+    return new Response(workbookResponse(), { headers: { 'content-type': 'application/vnd.ms-excel' } })
+  }
+
+  const events = await fetchQldtSchedule('student', 'secret', {
+    fetchImpl,
+    logger: { info: () => {} },
+  })
+  assert.equal(events.length, 2)
+})

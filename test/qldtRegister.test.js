@@ -183,3 +183,47 @@ test('createStudyRegisterHandler validates credentials, scrubs password, and sup
   assert.equal(invalidHtmlRes.statusCode, 422)
   assert.ok(QldtError)
 })
+
+test('fetchQldtStudyRegister discovers StudyRegister link from Home.aspx and reports portal alert when unavailable', async () => {
+  const visitedUrls = []
+  const discoveryFetch = async (url, init = {}) => {
+    visitedUrls.push(String(url))
+    if (String(url).endsWith('/Login.aspx') && (init.method || 'GET') === 'GET') {
+      return new Response(`<form>${hidden('login')}<input name="txtUserName"><input name="txtPassword"></form>`, { headers: { 'content-type': 'text/html' } })
+    }
+    if (String(url).endsWith('/Login.aspx')) {
+      return new Response('<span id="PageHeader1_lblUserFullName">Sinh viên</span><a href="/CMCSoft.IU.Web.info/StudyRegister/StudyRegister.aspx?id=custom">Đăng ký</a>', { headers: { 'content-type': 'text/html' } })
+    }
+    if (String(url).includes('?id=custom') || ((init.method || 'GET') === 'POST' && String(url).includes('StudyRegister.aspx'))) {
+      return new Response(FIXTURE_HTML, { headers: { 'content-type': 'text/html' } })
+    }
+    return new Response('<html><title>Home</title></html>', { headers: { 'content-type': 'text/html' } })
+  }
+
+  const res = await fetchQldtStudyRegister('AT210000', 'secret', {
+    fetchImpl: discoveryFetch,
+    logger: { info: () => {} },
+  })
+  assert.equal(res.courses.length, 7)
+  assert.ok(visitedUrls.some((u) => u.includes('/StudyRegister/StudyRegister.aspx?id=custom')))
+
+  const alertFetch = async (url, init = {}) => {
+    if (String(url).endsWith('/Login.aspx') && (init.method || 'GET') === 'GET') {
+      return new Response(`<form>${hidden('login')}<input name="txtUserName"><input name="txtPassword"></form>`, { headers: { 'content-type': 'text/html' } })
+    }
+    if (String(url).endsWith('/Login.aspx')) {
+      return new Response('<span id="PageHeader1_lblUserFullName">Sinh viên</span>', { headers: { 'content-type': 'text/html' } })
+    }
+    return new Response('<html><script>alert("Chưa đến thời gian đăng ký!");</script></html>', { headers: { 'content-type': 'text/html' } })
+  }
+
+  await assert.rejects(
+    fetchQldtStudyRegister('AT210000', 'secret', { fetchImpl: alertFetch, logger: { info: () => {} } }),
+    (error) => {
+      assert.ok(error instanceof QldtError)
+      assert.equal(error.code, 'STUDY_REGISTER_UNAVAILABLE')
+      assert.match(error.message, /Chưa đến thời gian đăng ký!/)
+      return true
+    }
+  )
+})
