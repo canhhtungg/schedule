@@ -177,6 +177,7 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
   const [htmlInput, setHtmlInput] = useState('')
   const [mergeHtml, setMergeHtml] = useState(true)
   const [scriptCopied, setScriptCopied] = useState(false)
+  const [listCopied, setListCopied] = useState(false)
   const [syncLoading, setSyncLoading] = useState(false)
   const [syncError, setSyncError] = useState('')
   const [statusNotice, setStatusNotice] = useState('')
@@ -230,10 +231,27 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
   const allClasses = useMemo(() => flattenCatalogClasses(catalog), [catalog])
   const classById = useMemo(() => new Map(allClasses.map((cls) => [cls.id, cls])), [allClasses])
 
-  const selectedClasses = useMemo(
-    () => plansState.selectedClassIds.map((id) => classById.get(id)).filter(Boolean),
-    [plansState.selectedClassIds, classById]
-  )
+  const courseOrderMap = useMemo(() => {
+    const map = new Map()
+    const courses = Array.isArray(catalog?.courses) ? catalog.courses : []
+    courses.forEach((course, idx) => {
+      const key = courseKey(course)
+      if (!map.has(key)) map.set(key, idx)
+    })
+    return map
+  }, [catalog])
+
+  const selectedClasses = useMemo(() => {
+    return plansState.selectedClassIds
+      .map((id) => classById.get(id))
+      .filter(Boolean)
+      .sort((a, b) => {
+        const orderA = courseOrderMap.has(courseKey(a)) ? courseOrderMap.get(courseKey(a)) : Number.MAX_SAFE_INTEGER
+        const orderB = courseOrderMap.has(courseKey(b)) ? courseOrderMap.get(courseKey(b)) : Number.MAX_SAFE_INTEGER
+        if (orderA !== orderB) return orderA - orderB
+        return (a.className || '').localeCompare(b.className || '', 'vi')
+      })
+  }, [plansState.selectedClassIds, classById, courseOrderMap])
 
   const totalCredits = useMemo(() => calculateTotalCredits(selectedClasses), [selectedClasses])
   const conflictSummary = useMemo(() => findVirtualClassConflicts(selectedClasses), [selectedClasses])
@@ -507,25 +525,38 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
     }
   }
 
-  const handleExportJson = () => {
-    const payload = {
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      semester: catalog?.semester || '',
-      title: catalog?.title || '',
-      name: plansState.presets.find((p) => p.id === plansState.activePresetId)?.name || `Lịch ảo (${totalCredits} TC)`,
-      selectedClassIds: plansState.selectedClassIds,
-      selectedClasses,
+  const handleCopySelectedText = async () => {
+    if (!selectedClasses.length) return
+    const text = selectedClasses
+      .map((cls) => (cls.className || cls.courseName || '').trim())
+      .filter(Boolean)
+      .join('\n')
+    let copied = false
+    try {
+      await navigator.clipboard.writeText(text)
+      copied = true
+    } catch {
+      try {
+        const ta = document.createElement('textarea')
+        ta.value = text
+        ta.setAttribute('readonly', '')
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        copied = document.execCommand('copy')
+        document.body.removeChild(ta)
+      } catch {
+        copied = false
+      }
     }
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `kma-virtual-schedule-${dateKey(new Date())}.json`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    URL.revokeObjectURL(url)
+    if (copied) {
+      setListCopied(true)
+      setStatusNotice(`Đã copy danh sách ${selectedClasses.length} lớp theo đúng thứ tự QLĐT.`)
+      setTimeout(() => setListCopied(false), 2400)
+    } else {
+      setSyncError('Trình duyệt không cho phép copy tự động. Bạn vui lòng cấp quyền Clipboard.')
+    }
   }
 
   const handleExportIcs = () => {
@@ -1195,8 +1226,8 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
             </button>
           </div>
           <div className="virtual-action-buttons">
-            <button type="button" className="virt-btn virt-btn-outline" onClick={handleExportJson} disabled={!selectedClasses.length}>
-              Xuất JSON
+            <button type="button" className="virt-btn virt-btn-outline" onClick={handleCopySelectedText} disabled={!selectedClasses.length}>
+              {listCopied ? '✓ Đã copy' : 'Copy danh sách'}
             </button>
             <button type="button" className="virt-btn virt-btn-outline" onClick={handleExportIcs} disabled={!virtualEvents.length}>
               Xuất .ics
