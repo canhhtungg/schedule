@@ -227,3 +227,78 @@ test('fetchQldtStudyRegister discovers StudyRegister link from Home.aspx and rep
     }
   )
 })
+
+test('parseStudyRegisterHtml merges multi-page snapshots separated by KMA_PAGE_SPLIT', () => {
+  const makePage = (selectedCourseId, rowName, rowCode, sched) => `<html><form method="post" action="./StudyRegister.aspx">
+    <span id="lblStudent">AT210000 - Sinh viên</span>
+    <span id="lblTitle">Danh sách lớp học phần học kỳ 2 năm học 2026_2027</span>
+    <input type="hidden" name="hidSemester" id="hidSemester" value="2026_2027_2" />
+    <input type="hidden" name="hidTerm" id="hidTerm" value="1" />
+    <select name="drpAcademicYear"><option selected="selected" value="Y1">AT21</option></select>
+    <select name="drpField"><option selected="selected" value="F1">AT21 - ATTT</option></select>
+    <select name="drpCourse">
+      <option value="C1"${selectedCourseId === 'C1' ? ' selected="selected"' : ''}>Môn Một (3 TC)</option>
+      <option value="C2"${selectedCourseId === 'C2' ? ' selected="selected"' : ''}>Môn Hai (2 TC)</option>
+    </select>
+    <select name="drpWeekDay"><option selected="selected" value="0">Cả tuần</option></select>
+    <input type="submit" name="btnViewCourseClass" value="Hiển thị lớp" />
+    <table id="gridRegistration">
+      <tr class="DataGridFixedHeader"><td>STT</td><td>Chọn</td><td>Lớp</td><td>HP</td><td>TG</td><td>ĐĐ</td><td>GV</td><td>Sĩ số</td><td>ĐK</td></tr>
+      <tr class="cssListItem">
+        <td>1</td><td><input type="radio" name="r1" /></td>
+        <td><span id="gridRegistration_lblCourseClass_0">${rowName}</span></td>
+        <td><span id="gridRegistration_lblCourseName_0">${rowCode}</span></td>
+        <td>${sched}</td><td>502-TA1</td><td>TS. A</td>
+        <td><span id="gridRegistration_lblExpectationStudent_0">70</span></td>
+        <td><span id="gridRegistration_lblCurrentStudent_0">10</span></td>
+      </tr>
+    </table>
+  </form></html>`
+
+  const combinedHtml = [
+    makePage('C1', 'Môn Một-2-26 (A2101)', 'MON1', 'Từ 19/04/2027 đến 25/04/2027: (1)<br>Thứ 2 tiết 1,2,3 (LT)'),
+    makePage('C2', 'Môn Hai-2-26 (A2101)', 'MON2', 'Từ 20/04/2027 đến 26/04/2027: (1)<br>Thứ 3 tiết 4,5,6 (LT)'),
+  ].join('\n<!-- KMA_PAGE_SPLIT -->\n')
+
+  const parsed = parseStudyRegisterHtml(combinedHtml)
+  assert.equal(parsed.mode, 'html')
+  assert.equal(parsed.courses.length, 2)
+  assert.equal(parsed.courses[0].classes.length, 1)
+  assert.equal(parsed.courses[1].classes.length, 1)
+  assert.equal(parsed.courses[0].classes[0].courseCode, 'MON1')
+  assert.equal(parsed.courses[1].classes[0].courseCode, 'MON2')
+  assert.equal(parsed.partial, false)
+})
+
+test('fetchQldtStudyRegister falls back to lowercase /CMCSoft.IU.Web.info/Login.aspx when .Info fails', async () => {
+  const loginUrls = []
+  let activeVariant = ''
+  const fetchImpl = async (url, init = {}) => {
+    const urlStr = String(url)
+    const method = init.method || 'GET'
+    if (urlStr.includes('/Login.aspx') && method === 'GET') {
+      loginUrls.push(urlStr)
+      activeVariant = urlStr.includes('.info/') ? 'lower' : 'upper'
+      return new Response(`<form>${hidden('login')}<input name="txtUserName"><input name="txtPassword"></form>`, { headers: { 'content-type': 'text/html' } })
+    }
+    if (urlStr.includes('/Login.aspx')) {
+      return new Response('<span id="PageHeader1_lblUserFullName">Sinh viên</span>', { headers: { 'content-type': 'text/html' } })
+    }
+    if (activeVariant === 'upper') {
+      const errRes = new Response('<html><title>Error</title></html>', { headers: { 'content-type': 'text/html' } })
+      Object.defineProperty(errRes, 'url', { value: 'https://qldt.actvn.edu.vn/cmcsoft.iu.web.info/ErrorPage.html' })
+      return errRes
+    }
+    return new Response(FIXTURE_HTML, { headers: { 'content-type': 'text/html' } })
+  }
+
+  const res = await fetchQldtStudyRegister('AT210000', 'secret', {
+    fetchImpl,
+    baseUrl: 'https://qldt.actvn.edu.vn',
+    totalBudgetMs: 5000,
+    logger: { info: () => {} },
+  })
+  assert.ok(loginUrls.some((u) => u.includes('/CMCSoft.IU.Web.Info/Login.aspx')))
+  assert.ok(loginUrls.some((u) => u.includes('/CMCSoft.IU.Web.info/Login.aspx')))
+  assert.equal(res.courses.length, 7)
+})

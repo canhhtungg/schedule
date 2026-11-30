@@ -23,6 +23,71 @@ import {
 
 const VIRTUAL_AI_CHAT_KEY = 'campus-planner.virtual-ai-chat.v1'
 
+const CONSOLE_EXTRACTOR_SCRIPT = `(async () => {
+  const findDoc = () => {
+    if (document.querySelector('#drpCourse')) return document;
+    for (let i = 0; i < window.frames.length; i++) {
+      try {
+        const d = window.frames[i].document;
+        if (d && d.querySelector('#drpCourse')) return d;
+      } catch {}
+    }
+    return null;
+  };
+  const doc0 = findDoc();
+  if (!doc0) { alert('Hãy mở trang Đăng ký học (StudyRegister.aspx) trên QLĐT rồi chạy lại lệnh này!'); return; }
+  const cleanHtml = (html) => {
+    const d = new DOMParser().parseFromString(html, 'text/html');
+    d.querySelectorAll('input[name^="__VIEWSTATE"], input[name="__EVENTVALIDATION"], script, style').forEach((el) => el.remove());
+    return '<title>' + (d.title || 'StudyRegister') + '</title>' + (d.querySelector('#Form1')?.outerHTML || d.body.innerHTML);
+  };
+  let curHtml = new XMLSerializer().serializeToString(doc0);
+  let curDoc = doc0;
+  const postUrl = new URL(curDoc.querySelector('#Form1')?.getAttribute('action') || './StudyRegister.aspx', doc0.URL).href;
+  const courseOpts = [...curDoc.querySelectorAll('#drpCourse option')].filter((o) => o.value && o.value !== '0' && o.value !== '-1');
+  const pages = [cleanHtml(curHtml)];
+  for (let i = 0; i < courseOpts.length; i++) {
+    const opt = courseOpts[i];
+    const form = curDoc.querySelector('#Form1') || curDoc.forms[0];
+    const fd = new URLSearchParams();
+    form.querySelectorAll('input, select').forEach((el) => {
+      if (!el.name || el.type === 'submit' || el.type === 'button' || el.type === 'image') return;
+      if ((el.type === 'checkbox' || el.type === 'radio') && !el.checked) return;
+      fd.set(el.name, el.value || '');
+    });
+    fd.set('__EVENTTARGET', '');
+    fd.set('__EVENTARGUMENT', '');
+    fd.set('__LASTFOCUS', '');
+    fd.set('drpCourse', opt.value);
+    if (fd.has('drpWeekDay')) fd.set('drpWeekDay', '0');
+    fd.set('btnViewCourseClass', 'Hiển thị lớp');
+    console.log('[' + (i + 1) + '/' + courseOpts.length + '] Đang lấy:', opt.textContent.trim());
+    const res = await fetch(postUrl, { method: 'POST', body: fd, credentials: 'include' });
+    curHtml = await res.text();
+    curDoc = new DOMParser().parseFromString(curHtml, 'text/html');
+    pages.push(cleanHtml(curHtml));
+  }
+  const out = pages.join('\\n<!-- KMA_PAGE_SPLIT -->\\n');
+  window.__kmaRegisterHtml = out;
+  let copied = false;
+  try {
+    if (typeof copy === 'function') { copy(out); copied = true; }
+  } catch {}
+  if (!copied) {
+    try { await navigator.clipboard.writeText(out); copied = true; } catch {}
+  }
+  if (copied) {
+    alert('Đã lấy xong ' + courseOpts.length + ' môn và copy vào clipboard! Quay lại KMA Planner và dán (Ctrl+V).');
+  } else {
+    const b = new Blob([out], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b);
+    a.download = 'study-register-all.html';
+    a.click();
+    alert('Đã tải về file study-register-all.html (' + courseOpts.length + ' môn)! Mở file, copy toàn bộ nội dung và dán vào KMA Planner.');
+  }
+})();`
+
 function formatDisplayDateVi(isoDate) {
   const parsed = parseDateKey(isoDate)
   if (!parsed) return isoDate
@@ -74,6 +139,7 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
   const [syncPassword, setSyncPassword] = useState('')
   const [htmlInput, setHtmlInput] = useState('')
   const [mergeHtml, setMergeHtml] = useState(true)
+  const [scriptCopied, setScriptCopied] = useState(false)
   const [syncLoading, setSyncLoading] = useState(false)
   const [syncError, setSyncError] = useState('')
   const [statusNotice, setStatusNotice] = useState('')
@@ -252,6 +318,16 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
 
   const handleRemoveSelectedClass = (classId) => {
     updateSelectedIds(plansState.selectedClassIds.filter((id) => id !== classId))
+  }
+
+  const handleCopyExtractorScript = async () => {
+    try {
+      await navigator.clipboard.writeText(CONSOLE_EXTRACTOR_SCRIPT)
+      setScriptCopied(true)
+      setTimeout(() => setScriptCopied(false), 2600)
+    } catch {
+      setSyncError('Trình duyệt chặn copy tự động. Bạn vui lòng bấm nút mở/copy thủ công hoặc cấp quyền Clipboard.')
+    }
   }
 
   const handleSyncSubmit = async (event) => {
@@ -581,20 +657,42 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
               </div>
             ) : (
               <div className="virtual-html-box">
+                <div className="virtual-script-helper">
+                  <div className="virtual-script-head">
+                    <strong>Cách nhanh lấy đủ tất cả môn từ trình duyệt (~2 giây)</strong>
+                    <button
+                      type="button"
+                      className="virt-btn virt-btn-ghost virtual-script-copy-btn"
+                      onClick={handleCopyExtractorScript}
+                      disabled={syncLoading}
+                    >
+                      {scriptCopied ? '✓ Đã copy script F12' : 'Copy script lấy đủ toàn bộ môn (F12 Console)'}
+                    </button>
+                  </div>
+                  <ol className="virtual-script-steps">
+                    <li>Đăng nhập QLĐT trên trình duyệt rồi mở trang <strong>Đăng ký học</strong> (<code>StudyRegister.aspx</code>).</li>
+                    <li>Nhấn <strong>F12</strong> → chọn tab <strong>Console</strong> → dán script vừa copy (gõ <code>allow pasting</code> nếu trình duyệt hỏi) → <strong>Enter</strong>.</li>
+                    <li>Đợi vài giây đến khi hiện thông báo <strong>Đã lấy xong…</strong>, quay lại đây nhấn <strong>Ctrl+V</strong> vào ô bên dưới rồi bấm <strong>Phân tích HTML</strong>.</li>
+                  </ol>
+                  <details className="virtual-script-preview">
+                    <summary>Hoặc xem / copy thủ công đoạn script</summary>
+                    <textarea readOnly rows="3" value={CONSOLE_EXTRACTOR_SCRIPT} onFocus={(e) => e.target.select()} />
+                  </details>
+                </div>
                 <label>
                   Mã nguồn HTML trang <code>StudyRegister.aspx</code>
                   <textarea
                     rows="5"
                     value={htmlInput}
                     onChange={(e) => setHtmlInput(e.target.value)}
-                    placeholder="Dán toàn bộ HTML trang Đăng ký học tại đây…"
+                    placeholder="Dán toàn bộ HTML hoặc kết quả từ script F12 tại đây…"
                     disabled={syncLoading}
                   />
                 </label>
                 {catalog && (
                   <label className="virtual-inline-check">
                     <input type="checkbox" checked={mergeHtml} onChange={(e) => setMergeHtml(e.target.checked)} />
-                    <span>Gộp thêm lớp vào danh mục hiện có (hữu ích khi dán từng môn)</span>
+                    <span>Gộp thêm lớp vào danh mục hiện có (bật nếu bạn dán từng môn riêng lẻ)</span>
                   </label>
                 )}
               </div>

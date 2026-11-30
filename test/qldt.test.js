@@ -199,3 +199,44 @@ test('falls back to an earlier semester when the newest semester has no drpTerm 
   })
   assert.equal(events.length, 2)
 })
+
+test('fetchQldtSchedule defaults to first non-empty option when selected attribute is omitted and falls back to HTTPS', async () => {
+  const seenUrls = []
+  const noSelectedHtml = (state) => `<html><form>${hidden(state)}
+    <select name="drpSemester"><option value="sem1">1_2026_2027</option></select>
+    <select name="drpTerm"><option value="1">1</option></select>
+    <select name="drpType"><option value="A">Hiển thị theo học phần</option></select>
+    <input type="submit" name="btnView" value="Xuất file Excel">
+  </form></html>`
+
+  const fetchImpl = async (url, init = {}) => {
+    const urlStr = String(url)
+    seenUrls.push(urlStr)
+    if (urlStr.startsWith('http://')) {
+      throw new Error('ECONNREFUSED')
+    }
+    const method = init.method || 'GET'
+    if (urlStr.endsWith('/Login.aspx') && method === 'GET') {
+      return new Response(`<form>${hidden('login')}<input name="txtUserName"><input name="txtPassword"></form>`, { headers: { 'content-type': 'text/html' } })
+    }
+    if (urlStr.endsWith('/Login.aspx')) {
+      return new Response('<span id="PageHeader1_lblUserFullName">Sinh viên</span>', { headers: { 'content-type': 'text/html' } })
+    }
+    if (method === 'GET') {
+      return new Response(noSelectedHtml('s0'), { headers: { 'content-type': 'text/html' } })
+    }
+    const fields = new URLSearchParams(init.body)
+    if (fields.get('__EVENTTARGET') === 'drpSemester' || fields.get('__EVENTTARGET') === 'drpTerm') {
+      return new Response(noSelectedHtml('s1'), { headers: { 'content-type': 'text/html' } })
+    }
+    return new Response(workbookResponse(), { headers: { 'content-type': 'application/vnd.ms-excel' } })
+  }
+
+  const events = await fetchQldtSchedule('student', 'secret', {
+    fetchImpl,
+    logger: { info: () => {} },
+  })
+  assert.equal(events.length, 2)
+  assert.ok(seenUrls.some((u) => u.startsWith('http://')))
+  assert.ok(seenUrls.some((u) => u.startsWith('https://')))
+})

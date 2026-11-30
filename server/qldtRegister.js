@@ -12,8 +12,10 @@ import {
   qldtRequest,
   selectedOptionValue,
 } from './qldt.js'
+import { mergeVirtualCatalog } from '../src/virtualScheduleUtils.js'
 
 export const STUDY_REGISTER_URL = `${BASE_URL}/CMCSoft.IU.Web.Info/StudyRegister/StudyRegister.aspx`
+export const PAGE_SPLIT_MARKER = '<!-- KMA_PAGE_SPLIT -->'
 
 const PERIOD_BOUNDS = {
   1: { start: '07:00', end: '07:45' },
@@ -372,7 +374,7 @@ export function parseStudyRegisterPage(html) {
   }
 }
 
-export function parseStudyRegisterHtml(html) {
+function parseSingleStudyRegisterHtml(html) {
   if (!isStudyRegisterPage(html)) {
     if (looksLikeLogin(html)) {
       throw new QldtError('SESSION_REJECTED', 'HTML này là trang đăng nhập QLĐT, không phải trang StudyRegister.aspx.', 422)
@@ -452,6 +454,24 @@ export function parseStudyRegisterHtml(html) {
     registeredClasses: parsed.registeredClasses,
     partial: courses.some((course) => course.classes.length === 0),
   }
+}
+
+export function parseStudyRegisterHtml(html) {
+  const chunks = String(html || '')
+    .split(PAGE_SPLIT_MARKER)
+    .map((chunk) => chunk.trim())
+    .filter(Boolean)
+
+  if (chunks.length <= 1) {
+    return parseSingleStudyRegisterHtml(html)
+  }
+
+  let merged = null
+  for (const chunk of chunks) {
+    const parsedChunk = parseSingleStudyRegisterHtml(chunk)
+    merged = merged ? mergeVirtualCatalog(merged, parsedChunk) : parsedChunk
+  }
+  return { ...merged, mode: 'html' }
 }
 
 function resolveFormPostUrl(html, pageUrl) {
@@ -583,69 +603,74 @@ async function openInitialStudyRegister(username, password, options) {
   const baseCandidates = options.baseUrl
     ? [options.baseUrl]
     : ['https://qldt.actvn.edu.vn', BASE_URL]
+  const loginPaths = options.loginPath
+    ? [options.loginPath]
+    : ['/CMCSoft.IU.Web.Info/Login.aspx', '/CMCSoft.IU.Web.info/Login.aspx']
 
   let lastError = null
 
   for (const baseUrl of baseCandidates) {
-    let auth
-    try {
-      auth = await loginQldt(username, password, { ...options, baseUrl })
-    } catch (error) {
-      if (error instanceof QldtError && error.code === 'INVALID_CREDENTIALS') {
-        throw error
+    for (const loginPath of loginPaths) {
+      let auth
+      try {
+        auth = await loginQldt(username, password, { ...options, baseUrl, loginPath })
+      } catch (error) {
+        if (error instanceof QldtError && error.code === 'INVALID_CREDENTIALS') {
+          throw error
+        }
+        lastError = error
+        continue
       }
-      lastError = error
-      continue
-    }
 
-    const { fetchWithCookies, loginResult, limits, loginUrl } = auth
-    if (isStudyRegisterPage(loginResult.html)) {
-      return { fetchWithCookies, loginResult, limits, initialPage: loginResult }
-    }
-
-    const tryCandidateUrls = async (urls, refererUrl) => {
-      let sawErrorPage = false
-      for (const targetUrl of urls) {
-        let page
-        try {
-          page = await qldtRequest(
-            fetchWithCookies,
-            targetUrl,
-            {
-              method: 'GET',
-              headers: { referer: refererUrl || loginResult.url || loginUrl || LOGIN_URL },
-            },
-            limits
-          )
-        } catch (error) {
-          lastError = error
-          continue
-        }
-
-        if (isStudyRegisterPage(page.html)) {
-          return { page, sawErrorPage: false }
-        }
-        if (/ErrorPage/i.test(page.url || '')) sawErrorPage = true
-        try {
-          ensureStudyRegisterSession(page)
-        } catch (error) {
-          lastError = error
-        }
+      const { fetchWithCookies, loginResult, limits, loginUrl } = auth
+      if (isStudyRegisterPage(loginResult.html)) {
+        return { fetchWithCookies, loginResult, limits, initialPage: loginResult }
       }
-      return { page: null, sawErrorPage }
-    }
 
-    const candidateUrls = discoverStudyRegisterUrls(loginResult, baseUrl)
-    const firstAttempt = await tryCandidateUrls(candidateUrls, loginResult.url || loginUrl)
-    if (firstAttempt.page) {
-      return { fetchWithCookies, loginResult, limits, initialPage: firstAttempt.page }
-    }
+      const tryCandidateUrls = async (urls, refererUrl) => {
+        let sawErrorPage = false
+        for (const targetUrl of urls) {
+          let page
+          try {
+            page = await qldtRequest(
+              fetchWithCookies,
+              targetUrl,
+              {
+                method: 'GET',
+                headers: { referer: refererUrl || loginResult.url || loginUrl || LOGIN_URL },
+              },
+              limits
+            )
+          } catch (error) {
+            lastError = error
+            continue
+          }
 
-    if (firstAttempt.sawErrorPage) {
-      const warmedUrls = await warmUpSessionForStudyRegister(fetchWithCookies, loginResult, baseUrl, limits)
-      const secondAttempt = await tryCandidateUrls(warmedUrls, `${baseUrl}/CMCSoft.IU.Web.Info/Home.aspx`)
-      if (secondAttempt.page) {
-        return { fetchWithCookies, loginResult, limits, initialPage: secondAttempt.page }
+          if (isStudyRegisterPage(page.html)) {
+            return { page, sawErrorPage: false }
+          }
+          if (/ErrorPage/i.test(page.url || '')) sawErrorPage = true
+          try {
+            ensureStudyRegisterSession(page)
+          } catch (error) {
+            lastError = error
+          }
+        }
+        return { page: null, sawErrorPage }
+      }
+
+      const candidateUrls = discoverStudyRegisterUrls(loginResult, baseUrl)
+      const firstAttempt = await tryCandidateUrls(candidateUrls, loginResult.url || loginUrl)
+      if (firstAttempt.page) {
+        return { fetchWithCookies, loginResult, limits, initialPage: firstAttempt.page }
+      }
+
+      if (firstAttempt.sawErrorPage) {
+        const warmedUrls = await warmUpSessionForStudyRegister(fetchWithCookies, loginResult, baseUrl, limits)
+        const secondAttempt = await tryCandidateUrls(warmedUrls, `${baseUrl}/CMCSoft.IU.Web.Info/Home.aspx`)
+        if (secondAttempt.page) {
+          return { fetchWithCookies, loginResult, limits, initialPage: secondAttempt.page }
+        }
       }
     }
   }

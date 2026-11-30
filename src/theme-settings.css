@@ -428,6 +428,17 @@ body { color: var(--text); background: var(--page); }
 .virtual-course-chip-status.chosen { color: #059669; font-weight: 800; }
 :root[data-theme='dark'] .virtual-course-chip-status.chosen { color: #34d399; }
 
+.virtual-script-helper {
+  display: grid; gap: 8px; padding: 11px 13px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--surface-soft); margin-bottom: 10px;
+}
+.virtual-script-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.virtual-script-head strong { font-size: 12px; color: var(--text); }
+.virtual-script-copy-btn { border-color: var(--violet); color: var(--violet); font-size: 11px; }
+.virtual-script-steps { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: 11px; color: var(--text-soft); line-height: 1.45; }
+.virtual-script-preview summary { cursor: pointer; font-size: 11px; font-weight: 700; color: var(--text-soft); }
+.virtual-script-preview textarea { margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.4; }
+
 @media (max-width: 900px) {
   .virtual-filters-grid { grid-template-columns: 1fr; }
   .virtual-sync-grid { grid-template-columns: 1fr; }

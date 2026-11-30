@@ -177,7 +177,12 @@ export function configurePostbackForm(html, target, field, value) {
 
 export function selectedOptionValue(html, fieldName) {
   const $ = cheerio.load(html)
-  return $(`select[name="${fieldName}"] option:selected`).attr('value')
+  const select = $(`select[name="${fieldName}"]`).first()
+  if (!select.length) return undefined
+  const selected = select.find('option:selected').attr('value')
+  if (selected !== undefined) return selected
+  const firstNonEmpty = select.find('option').filter((_, el) => Boolean($(el).attr('value'))).first().attr('value')
+  return firstNonEmpty ?? select.find('option').first().attr('value')
 }
 
 function parseExport(result) {
@@ -248,7 +253,8 @@ export async function loginQldt(username, password, options = {}) {
     maxBodyBytes: options.maxBodyBytes || DEFAULT_MAX_BODY_BYTES,
   }
   const baseUrl = options.baseUrl || BASE_URL
-  const loginUrl = `${baseUrl}/CMCSoft.IU.Web.Info/Login.aspx`
+  const loginPath = options.loginPath || '/CMCSoft.IU.Web.Info/Login.aspx'
+  const loginUrl = `${baseUrl}${loginPath}`
   const jar = new CookieJar()
   const fetchWithCookies = makeFetchCookie(options.fetchImpl || globalThis.fetch, jar)
 
@@ -295,14 +301,15 @@ export async function loginQldt(username, password, options = {}) {
   return { fetchWithCookies, loginResult, limits, baseUrl, loginUrl: effectiveLoginUrl }
 }
 
-export async function fetchQldtSchedule(username, password, options = {}) {
-  const { fetchWithCookies, loginResult, limits } = await loginQldt(username, password, options)
+async function fetchScheduleWithBase(username, password, baseUrl, options = {}) {
+  const { fetchWithCookies, loginResult, limits, loginUrl } = await loginQldt(username, password, { ...options, baseUrl })
   const startedAt = Date.now()
   const totalBudgetMs = options.totalBudgetMs || 45_000
+  const timetableUrl = `${baseUrl}/CMCSoft.IU.Web.Info/Reports/Form/StudentTimeTable.aspx`
 
-  const fetchTimetablePage = () => request(fetchWithCookies, TIMETABLE_URL, {
+  const fetchTimetablePage = () => request(fetchWithCookies, timetableUrl, {
     method: 'GET',
-    headers: { referer: loginResult.url || LOGIN_URL },
+    headers: { referer: loginResult.url || loginUrl || LOGIN_URL },
   }, limits)
 
   const timetablePage = await fetchTimetablePage()
@@ -319,8 +326,8 @@ export async function fetchQldtSchedule(username, password, options = {}) {
   const semesters = rankSemesters(getSemesterOptions(timetablePage.html)).slice(0, 4)
   const postHeaders = {
     'content-type': 'application/x-www-form-urlencoded',
-    origin: BASE_URL,
-    referer: TIMETABLE_URL,
+    origin: baseUrl,
+    referer: timetableUrl,
   }
   const logger = options.logger || console
 
@@ -334,7 +341,7 @@ export async function fetchQldtSchedule(username, password, options = {}) {
     let currentHtml = baseHtml
     let semesterPage
     try {
-      semesterPage = await request(fetchWithCookies, TIMETABLE_URL, {
+      semesterPage = await request(fetchWithCookies, timetableUrl, {
         method: 'POST', headers: postHeaders,
         body: configurePostbackForm(currentHtml, 'drpSemester', 'drpSemester', semester.value),
       }, limits)
@@ -352,7 +359,8 @@ export async function fetchQldtSchedule(username, password, options = {}) {
 
     currentHtml = semesterPage.html
     if (selectedOptionValue(currentHtml, 'drpSemester') !== semester.value) {
-      throw new QldtError('SEMESTER_POSTBACK_FAILED', 'QLĐT không xác nhận học kỳ đã chọn.')
+      lastError = new QldtError('SEMESTER_POSTBACK_FAILED', `QLĐT không xác nhận học kỳ đã chọn (${semester.label}).`)
+      continue
     }
 
     const termOptions = getTermOptions(currentHtml)
@@ -365,18 +373,28 @@ export async function fetchQldtSchedule(username, password, options = {}) {
     const terms = rankTerms(termOptions)
     for (const term of terms) {
       if (Date.now() - startedAt > totalBudgetMs) break
-      const termPage = await request(fetchWithCookies, TIMETABLE_URL, {
-        method: 'POST', headers: postHeaders,
-        body: configurePostbackForm(currentHtml, 'drpTerm', 'drpTerm', term.value),
-      }, limits)
-      ensureAuthenticatedPage(termPage)
+      let termPage
+      try {
+        termPage = await request(fetchWithCookies, timetableUrl, {
+          method: 'POST', headers: postHeaders,
+          body: configurePostbackForm(currentHtml, 'drpTerm', 'drpTerm', term.value),
+        }, limits)
+        ensureAuthenticatedPage(termPage)
+      } catch (error) {
+        if (error instanceof QldtError && error.code === 'UPSTREAM_ERROR_PAGE') {
+          lastError = error
+          continue
+        }
+        throw error
+      }
       currentHtml = termPage.html
       if (selectedOptionValue(currentHtml, 'drpTerm') !== term.value) {
-        throw new QldtError('TERM_POSTBACK_FAILED', 'QLĐT không xác nhận đợt học đã chọn.')
+        lastError = new QldtError('TERM_POSTBACK_FAILED', `QLĐT không xác nhận đợt học đã chọn (${semester.label}/${term.label}).`)
+        continue
       }
 
       logger.info('[qldt] Selected schedule period', JSON.stringify({ semester: semester.label, term: term.label }))
-      const exported = await request(fetchWithCookies, TIMETABLE_URL, {
+      const exported = await request(fetchWithCookies, timetableUrl, {
         method: 'POST', headers: postHeaders,
         body: configureExportForm(currentHtml, semester.value, term.value),
       }, limits)
@@ -397,4 +415,22 @@ export async function fetchQldtSchedule(username, password, options = {}) {
   }
 
   throw lastError || new QldtError('TERM_DROPDOWN_NOT_FOUND', 'Không tìm thấy danh sách đợt học sau khi chọn học kỳ trên QLĐT.')
+}
+
+export async function fetchQldtSchedule(username, password, options = {}) {
+  const baseCandidates = options.baseUrl ? [options.baseUrl] : [BASE_URL, 'https://qldt.actvn.edu.vn']
+  let lastError = null
+
+  for (const baseUrl of baseCandidates) {
+    try {
+      return await fetchScheduleWithBase(username, password, baseUrl, options)
+    } catch (error) {
+      if (error instanceof QldtError && (error.code === 'INVALID_CREDENTIALS' || error.code === 'SEMESTER_DROPDOWN_NOT_FOUND')) {
+        throw error
+      }
+      lastError = error
+    }
+  }
+
+  throw lastError
 }
