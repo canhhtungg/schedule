@@ -4,11 +4,11 @@ import { CookieJar } from 'tough-cookie'
 import { parseTimetableHtml } from './parser.js'
 import { parseTimetableWorkbook } from './workbookParser.js'
 
-const BASE_URL = 'http://qldt.actvn.edu.vn'
-const LOGIN_URL = `${BASE_URL}/CMCSoft.IU.Web.Info/Login.aspx`
+export const BASE_URL = 'http://qldt.actvn.edu.vn'
+export const LOGIN_URL = `${BASE_URL}/CMCSoft.IU.Web.Info/Login.aspx`
 const TIMETABLE_URL = `${BASE_URL}/CMCSoft.IU.Web.Info/Reports/Form/StudentTimeTable.aspx`
-const DEFAULT_TIMEOUT_MS = 12_000
-const DEFAULT_MAX_BODY_BYTES = 8 * 1024 * 1024
+export const DEFAULT_TIMEOUT_MS = 12_000
+export const DEFAULT_MAX_BODY_BYTES = 8 * 1024 * 1024
 
 export class QldtError extends Error {
   constructor(code, message, status = 502) {
@@ -56,7 +56,7 @@ function requestOptions(options, timeoutMs) {
   }
 }
 
-async function request(fetchWithCookies, url, options, limits) {
+export async function qldtRequest(fetchWithCookies, url, options, limits) {
   let response
   try {
     response = await fetchWithCookies(url, requestOptions(options, limits.timeoutMs))
@@ -69,7 +69,9 @@ async function request(fetchWithCookies, url, options, limits) {
   return { bytes, html: new TextDecoder('utf-8').decode(bytes), url: response.url, contentType: response.headers.get('content-type') || '' }
 }
 
-function formFields(html, requireWebForms = true) {
+const request = qldtRequest
+
+export function formFields(html, requireWebForms = true) {
   const $ = cheerio.load(html)
   const fields = new URLSearchParams()
   const form = $('form').first()
@@ -90,20 +92,21 @@ function formFields(html, requireWebForms = true) {
   return fields
 }
 
-function looksLikeLogin(html) {
+export function looksLikeLogin(html) {
   const $ = cheerio.load(html)
   const error = $('#lblErrorInfo').text().trim()
   const guest = $('#PageHeader1_lblUserFullName').text().trim().toLowerCase()
   return Boolean(error) || guest === 'khách' || $('input[name="txtPassword"]').length > 0 || $('input[name="txtUserName"]').length > 0
 }
 
-function getDropdownOptions(html, fieldName) {
+export function getDropdownOptions(html, fieldName) {
   const $ = cheerio.load(html)
   const select = $(`select[name="${fieldName}"]`).first()
   if (!select.length) return []
   return select.find('option').map((_, option) => ({
       value: $(option).attr('value') || '',
       label: $(option).text().trim(),
+      selected: Boolean($(option).is('[selected]')),
     })).get().filter((option) => option.value)
 }
 
@@ -154,7 +157,7 @@ function configureExportForm(html, semesterValue, termValue) {
   return fields
 }
 
-function configurePostbackForm(html, target, field, value) {
+export function configurePostbackForm(html, target, field, value) {
   const fields = formFields(html)
   fields.set('__EVENTTARGET', target)
   fields.set('__EVENTARGUMENT', '')
@@ -163,7 +166,7 @@ function configurePostbackForm(html, target, field, value) {
   return fields
 }
 
-function selectedOptionValue(html, fieldName) {
+export function selectedOptionValue(html, fieldName) {
   const $ = cheerio.load(html)
   return $(`select[name="${fieldName}"] option:selected`).attr('value')
 }
@@ -184,7 +187,7 @@ function parseExport(result) {
   throw new QldtError('TIMETABLE_PARSE_FAILED', 'Đã đăng nhập nhưng chưa nhận diện được dữ liệu thời khóa biểu.', 502)
 }
 
-export async function fetchQldtSchedule(username, password, options = {}) {
+export async function loginQldt(username, password, options = {}) {
   const limits = {
     timeoutMs: options.timeoutMs || DEFAULT_TIMEOUT_MS,
     maxBodyBytes: options.maxBodyBytes || DEFAULT_MAX_BODY_BYTES,
@@ -215,6 +218,11 @@ export async function fetchQldtSchedule(username, password, options = {}) {
     loginForm.set('txtPassword', '')
   }
   if (looksLikeLogin(loginResult.html)) throw new QldtError('INVALID_CREDENTIALS', 'QLĐT từ chối tài khoản hoặc mật khẩu.', 401)
+  return { fetchWithCookies, loginResult, limits }
+}
+
+export async function fetchQldtSchedule(username, password, options = {}) {
+  const { fetchWithCookies, loginResult, limits } = await loginQldt(username, password, options)
 
   const timetablePage = await request(fetchWithCookies, TIMETABLE_URL, {
     method: 'GET',

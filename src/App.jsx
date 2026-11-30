@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { addDays, dateKey, isLunarHighlight, lunarLabel, pad, parseDateKey, sameDay, shiftMonth, startOfWeek, vietnameseLunarDate } from './calendarUtils.js'
+import { addDays, dateKey, pad, parseDateKey, shiftMonth, startOfWeek } from './calendarUtils.js'
+import { MONTH_NAMES, MonthView, WeekView } from './CalendarViews.jsx'
 import { deleteEvent, deleteEventsBatch, eventsToIcs, saveEvent, saveEventsBatch, updateEventsBatch } from './scheduleUtils.js'
 import { applyThemeSetting, readShowLunarSetting, readThemeSetting, saveShowLunarSetting, saveThemeSetting } from './settingsUtils.js'
 import { clearStoredSession, readStoredSession, writeStoredSession } from './sessionStore.js'
@@ -8,9 +9,8 @@ import { useScheduleNotifications } from './useScheduleNotifications.js'
 import { formatTimeRange, parseTimeRange } from './timeUtils.js'
 
 const AiSchedulePanel = lazy(() => import('./AiSchedulePanel.jsx').then((module) => ({ default: module.AiSchedulePanel })))
+const VirtualSchedulePanel = lazy(() => import('./VirtualSchedulePanel.jsx').then((module) => ({ default: module.VirtualSchedulePanel })))
 
-const DAY_NAMES = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN']
-const MONTH_NAMES = ['Tháng 1', 'Tháng 2', 'Tháng 3', 'Tháng 4', 'Tháng 5', 'Tháng 6', 'Tháng 7', 'Tháng 8', 'Tháng 9', 'Tháng 10', 'Tháng 11', 'Tháng 12']
 const EMPTY_DRAFT = { date: '', title: '', code: '', startTime: '', endTime: '', room: '', teacher: '' }
 
 const Icon = ({ name, size = 20 }) => {
@@ -99,41 +99,6 @@ function Login({ onLogin }) {
       </form>
     </div></section>
   </main>
-}
-
-function LunarStamp({ day, showLunar }) {
-  const lunar = vietnameseLunarDate(day)
-  const label = lunarLabel(day, { showLunar })
-  return label ? <span className="lunar-date" title={`Âm lịch: ${lunar.day}/${lunar.month}/${lunar.year}`}>{label}</span> : null
-}
-
-function MonthView({ cursor, events, selected, onSelect, showLunar }) {
-  const start = new Date(cursor.getFullYear(), cursor.getMonth(), 1)
-  const gridStart = addDays(start, -((start.getDay() + 6) % 7))
-  const days = Array.from({ length: 42 }, (_, index) => addDays(gridStart, index))
-  return <div className="calendar-wrap"><div className="weekday-row">{DAY_NAMES.map((day) => <div key={day}>{day}</div>)}</div><div className="month-grid">
-    {days.map((day) => {
-      const dayEvents = events.filter((event) => event.date === dateKey(day))
-      const lunar = vietnameseLunarDate(day)
-      return <button aria-label={`${dateKey(day)}, âm lịch ${lunar.day}/${lunar.month}`} className={`day-cell ${day.getMonth() !== cursor.getMonth() ? 'outside' : ''} ${isLunarHighlight(day) ? 'lunar-highlight' : ''} ${sameDay(day, selected) ? 'selected' : ''}`} key={dateKey(day)} onClick={() => onSelect(day)}>
-        <span className="date-heading"><span className={`day-number ${sameDay(day, new Date()) ? 'today' : ''}`}>{day.getDate()}</span><LunarStamp day={day} showLunar={showLunar}/></span>
-        <span className="events-stack">{dayEvents.slice(0, 2).map((event) => <span className={`event-pill ${event.color}`} key={event.id}><i />{event.time ? `${event.time.split(' ')[0]} ` : ''}{event.title}</span>)}{dayEvents.length > 2 && <span className="more-events">+{dayEvents.length - 2} lịch khác</span>}</span>
-        {dayEvents.length > 0 && <span className="mobile-dots">{dayEvents.map((event) => <i className={event.color} key={event.id} />)}</span>}
-      </button>
-    })}
-  </div></div>
-}
-
-function WeekView({ cursor, events, selected, onSelect, showLunar }) {
-  const start = startOfWeek(cursor)
-  return <div className="week-view">{Array.from({ length: 7 }, (_, index) => addDays(start, index)).map((day) => {
-    const dayEvents = events.filter((event) => event.date === dateKey(day))
-    const selectedDay = sameDay(day, selected)
-    return <button aria-label={`${dateKey(day)}, ${dayEvents.length} sự kiện`} aria-current={selectedDay ? 'date' : undefined} className={`week-day ${isLunarHighlight(day) ? 'lunar-highlight' : ''} ${selectedDay ? 'selected' : ''}`} data-date={dateKey(day)} key={dateKey(day)} onClick={() => onSelect(day)}>
-      <header><span>{DAY_NAMES[(day.getDay() + 6) % 7]}</span><strong className={sameDay(day, new Date()) ? 'today' : ''}>{day.getDate()}</strong><LunarStamp day={day} showLunar={showLunar}/></header>
-      <div className="week-events">{dayEvents.length ? dayEvents.map((event) => <span className={`week-event ${event.color}`} key={event.id}>{event.time && <b>{event.time.split(' ')[0]}</b>}<span className="week-event-title">{event.title}</span>{event.room && <small>{event.room}</small>}</span>) : <span className="empty-slot">Trống</span>}</div>
-    </button>
-  })}</div>
 }
 
 function EventModal({ event, selected, onClose, onSave }) {
@@ -285,8 +250,8 @@ function Schedule({ user, events: initialEvents, mode, onLogout, onEventsChange,
     setMenuOpen(false)
   }
   const logout = async () => { await notifications.shutdown(); onLogout() }
-  const topbarEyebrow = page === 'calendar' ? 'THỜI KHOÁ BIỂU' : (page === 'ai' ? 'TRỢ LÝ GROQ AI' : 'KMA PLANNER')
-  const topbarTitle = page === 'calendar' ? 'Lịch học của bạn' : (page === 'ai' ? 'Thêm lịch với AI' : 'Tùy chỉnh ứng dụng')
+  const topbarEyebrow = page === 'calendar' ? 'THỜI KHOÁ BIỂU' : (page === 'virtual' ? 'ĐĂNG KÝ TÍN CHỈ ẢO' : (page === 'ai' ? 'TRỢ LÝ GROQ AI' : 'KMA PLANNER'))
+  const topbarTitle = page === 'calendar' ? 'Lịch học của bạn' : (page === 'virtual' ? 'Xếp lịch học ảo' : (page === 'ai' ? 'Thêm lịch với AI' : 'Tùy chỉnh ứng dụng'))
 
   useEffect(() => {
     const element = workspaceRef.current
@@ -399,7 +364,7 @@ function Schedule({ user, events: initialEvents, mode, onLogout, onEventsChange,
   </>
 
   return <div className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${swipeActive ? 'swiping-back' : ''}`}>
-    <aside className={`sidebar ${menuOpen ? 'open' : ''}`} aria-label="Điều hướng chính"><div className="brand brand-light"><span className="brand-mark"><img src="/system-logo.png" alt="" /></span><span className="brand-name">KMA Planner</span><button className="mobile-close" aria-label="Đóng menu" onClick={() => setMenuOpen(false)}><Icon name="close" /></button></div><button className="sidebar-collapse" type="button" aria-label={sidebarCollapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed((value) => !value)}><Icon name={sidebarCollapsed ? 'chevronRight' : 'chevronLeft'} size={16}/></button><nav><button aria-label="Lịch học" className={`nav-item ${page === 'calendar' ? 'active' : ''}`} aria-current={page === 'calendar' ? 'page' : undefined} onClick={() => openPage('calendar')}><Icon name="calendar"/><span className="nav-label">Lịch học</span></button><button aria-label="Thêm lịch với AI" className={`nav-item ${page === 'ai' ? 'active' : ''}`} aria-current={page === 'ai' ? 'page' : undefined} onClick={() => openPage('ai')}><Icon name="sparkles"/><span className="nav-label">Thêm lịch với AI</span></button><button aria-label="Cài đặt" className={`nav-item ${page === 'settings' ? 'active' : ''}`} aria-current={page === 'settings' ? 'page' : undefined} onClick={() => openPage('settings')}><Icon name="settings"/><span className="nav-label">Cài đặt</span></button></nav><button className="profile" onClick={logout} aria-label={`Đăng xuất tài khoản ${user}`}> <span className="avatar">{user.slice(0, 2)}</span><span className="profile-copy"><strong>{user}</strong><small>{mode === 'qldt' ? 'Dữ liệu QLĐT' : 'Dữ liệu đã nhập'}</small></span><Icon name="logout"/></button></aside>
+    <aside className={`sidebar ${menuOpen ? 'open' : ''}`} aria-label="Điều hướng chính"><div className="brand brand-light"><span className="brand-mark"><img src="/system-logo.png" alt="" /></span><span className="brand-name">KMA Planner</span><button className="mobile-close" aria-label="Đóng menu" onClick={() => setMenuOpen(false)}><Icon name="close" /></button></div><button className="sidebar-collapse" type="button" aria-label={sidebarCollapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed((value) => !value)}><Icon name={sidebarCollapsed ? 'chevronRight' : 'chevronLeft'} size={16}/></button><nav><button aria-label="Lịch học" className={`nav-item ${page === 'calendar' ? 'active' : ''}`} aria-current={page === 'calendar' ? 'page' : undefined} onClick={() => openPage('calendar')}><Icon name="calendar"/><span className="nav-label">Lịch học</span></button><button aria-label="Xếp lịch học ảo" className={`nav-item ${page === 'virtual' ? 'active' : ''}`} aria-current={page === 'virtual' ? 'page' : undefined} onClick={() => openPage('virtual')}><Icon name="grid"/><span className="nav-label">Xếp lịch học ảo</span></button><button aria-label="Thêm lịch với AI" className={`nav-item ${page === 'ai' ? 'active' : ''}`} aria-current={page === 'ai' ? 'page' : undefined} onClick={() => openPage('ai')}><Icon name="sparkles"/><span className="nav-label">Thêm lịch với AI</span></button><button aria-label="Cài đặt" className={`nav-item ${page === 'settings' ? 'active' : ''}`} aria-current={page === 'settings' ? 'page' : undefined} onClick={() => openPage('settings')}><Icon name="settings"/><span className="nav-label">Cài đặt</span></button></nav><button className="profile" onClick={logout} aria-label={`Đăng xuất tài khoản ${user}`}> <span className="avatar">{user.slice(0, 2)}</span><span className="profile-copy"><strong>{user}</strong><small>{mode === 'qldt' ? 'Dữ liệu QLĐT' : 'Dữ liệu đã nhập'}</small></span><Icon name="logout"/></button></aside>
     {menuOpen && <button className="scrim" aria-label="Đóng menu" onClick={() => setMenuOpen(false)} />}
     {swipeActive && (
       <div className="workspace swipe-underlay" style={underlayStyle} aria-hidden="true">
@@ -412,7 +377,13 @@ function Schedule({ user, events: initialEvents, mode, onLogout, onEventsChange,
       </div>
     )}
     <main ref={workspaceRef} className="workspace" style={workspaceStyle}><header className="topbar"><button className="menu-button" aria-label="Mở menu" onClick={() => setMenuOpen(true)}><Icon name="menu"/></button><div><p className="eyebrow">{topbarEyebrow}</p><h1>{topbarTitle}</h1></div>{page === 'calendar' && <button className="ai-quick-button" type="button" aria-label="Thêm lịch với AI" title="Thêm lịch với AI" onClick={() => openPage('ai')}><Icon name="sparkles" size={19}/></button>}</header>
-      {page === 'calendar' ? renderCalendarContent() : page === 'ai' ? <Suspense fallback={<section className="ai-panel" aria-busy="true"><p className="field-help">Đang tải trợ lý AI…</p></section>}><AiSchedulePanel events={events} onCommitEvents={saveBatch} onUpdateEvents={updateBatch} onDeleteEvents={deleteBatch} onOpenCalendarDate={openCalendarAtDate} Icon={Icon} /></Suspense> : <SettingsPanel theme={theme} showLunar={showLunar} onThemeChange={onThemeChange} onShowLunarChange={onShowLunarChange} notifications={notifications} events={events} onBack={() => openPage('calendar')}/>}
+      {page === 'calendar'
+        ? renderCalendarContent()
+        : page === 'virtual'
+          ? <Suspense fallback={<section className="virtual-panel" aria-busy="true"><p className="field-help">Đang tải xếp lịch học ảo…</p></section>}><VirtualSchedulePanel user={user} mode={mode} showLunar={showLunar} Icon={Icon} /></Suspense>
+          : page === 'ai'
+            ? <Suspense fallback={<section className="ai-panel" aria-busy="true"><p className="field-help">Đang tải trợ lý AI…</p></section>}><AiSchedulePanel events={events} onCommitEvents={saveBatch} onUpdateEvents={updateBatch} onDeleteEvents={deleteBatch} onOpenCalendarDate={openCalendarAtDate} Icon={Icon} /></Suspense>
+            : <SettingsPanel theme={theme} showLunar={showLunar} onThemeChange={onThemeChange} onShowLunarChange={onShowLunarChange} notifications={notifications} events={events} onBack={() => openPage('calendar')}/>}
     </main>
     {modalEvent !== undefined && <EventModal event={modalEvent} selected={selected} onClose={() => setModalEvent(undefined)} onSave={save}/>}
   </div>

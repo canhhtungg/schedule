@@ -1,9 +1,11 @@
 import { fetchQldtSchedule, QldtError } from './qldt.js'
+import { fetchQldtStudyRegister, parseStudyRegisterHtml } from './qldtRegister.js'
 import { parseTimetableHtml } from './parser.js'
 import { parseTimetableWorkbook } from './workbookParser.js'
 
 export const MAX_LOGIN_BODY_BYTES = 8 * 1024
 export const MAX_HTML_BYTES = 1024 * 1024
+export const MAX_STUDY_REGISTER_HTML_BYTES = 2 * 1024 * 1024
 export const MAX_EXCEL_BYTES = 3 * 1024 * 1024
 export const MAX_IMPORT_BODY_BYTES = Math.ceil(MAX_EXCEL_BYTES * 4 / 3) + 16 * 1024
 
@@ -141,6 +143,54 @@ export function createScheduleHandler({
       return sendJson(response, 200, { mode: 'qldt', user: username, events })
     } catch (error) {
       return sendKnownError(response, error, 'Không thể tải lịch học lúc này.')
+    } finally {
+      password = ''
+      if (body && typeof body === 'object' && Object.hasOwn(body, 'password')) body.password = ''
+      if (request.body && typeof request.body === 'object' && Object.hasOwn(request.body, 'password')) request.body.password = ''
+    }
+  }
+}
+
+export function createStudyRegisterHandler({
+  fetchStudyRegister = fetchQldtStudyRegister,
+  parseHtml = parseStudyRegisterHtml,
+  timeoutMs = positiveInt(process.env.QLDT_TIMEOUT_MS, 12_000),
+  maxBodyBytes = positiveInt(process.env.QLDT_MAX_BODY_BYTES, 8 * 1024 * 1024),
+} = {}) {
+  return async function studyRegisterHandler(request, response) {
+    let body
+    let password = ''
+
+    try {
+      if (request.method !== 'POST') return sendJson(response, 405, { code: 'METHOD_NOT_ALLOWED', message: 'Phương thức không được hỗ trợ.' }, { allow: 'POST' })
+
+      body = await readJson(request, MAX_STUDY_REGISTER_HTML_BYTES + 64 * 1024)
+      const mode = body.mode === 'html' ? 'html' : 'qldt'
+
+      if (mode === 'html') {
+        if (typeof body.content !== 'string' || !body.content.trim()) {
+          throw new ApiError(400, 'INVALID_INPUT', 'Vui lòng dán HTML trang StudyRegister.aspx.')
+        }
+        if (Buffer.byteLength(body.content, 'utf8') > MAX_STUDY_REGISTER_HTML_BYTES) {
+          throw new ApiError(413, 'HTML_TOO_LARGE', 'Nội dung HTML không được vượt quá 2 MB.')
+        }
+        const catalog = parseHtml(body.content)
+        return sendJson(response, 200, catalog)
+      }
+
+      assertBodySize(body, MAX_LOGIN_BODY_BYTES)
+      const username = typeof body.username === 'string' ? body.username.trim() : ''
+      password = typeof body.password === 'string' ? body.password : ''
+
+      if (body.username !== undefined && typeof body.username !== 'string') throw new ApiError(400, 'INVALID_INPUT', 'Tài khoản phải là chuỗi ký tự.')
+      if (body.password !== undefined && typeof body.password !== 'string') throw new ApiError(400, 'INVALID_INPUT', 'Mật khẩu phải là chuỗi ký tự.')
+      if (username.length > 100 || password.length > 256) throw new ApiError(400, 'INVALID_INPUT', 'Thông tin đăng nhập vượt quá độ dài cho phép.')
+      if (!username || !password) throw new ApiError(400, 'MISSING_CREDENTIALS', 'Vui lòng nhập đủ tài khoản và mật khẩu.')
+
+      const catalog = await fetchStudyRegister(username, password, { timeoutMs, maxBodyBytes })
+      return sendJson(response, 200, catalog)
+    } catch (error) {
+      return sendKnownError(response, error, 'Không thể tải danh sách lớp học phần lúc này.')
     } finally {
       password = ''
       if (body && typeof body === 'object' && Object.hasOwn(body, 'password')) body.password = ''

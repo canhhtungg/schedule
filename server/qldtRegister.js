@@ -1,0 +1,683 @@
+import * as cheerio from 'cheerio'
+import { createHash } from 'node:crypto'
+import {
+  BASE_URL,
+  LOGIN_URL,
+  QldtError,
+  configurePostbackForm,
+  formFields,
+  getDropdownOptions,
+  loginQldt,
+  looksLikeLogin,
+  qldtRequest,
+  selectedOptionValue,
+} from './qldt.js'
+
+export const STUDY_REGISTER_URL = `${BASE_URL}/CMCSoft.IU.Web.Info/StudyRegister/StudyRegister.aspx`
+
+const PERIOD_BOUNDS = {
+  1: { start: '07:00', end: '07:45' },
+  2: { start: '07:50', end: '08:35' },
+  3: { start: '08:40', end: '09:25' },
+  4: { start: '09:35', end: '10:20' },
+  5: { start: '10:25', end: '11:10' },
+  6: { start: '11:15', end: '12:00' },
+  7: { start: '12:30', end: '13:15' },
+  8: { start: '13:20', end: '14:05' },
+  9: { start: '14:10', end: '14:55' },
+  10: { start: '15:05', end: '15:50' },
+  11: { start: '15:55', end: '16:40' },
+  12: { start: '16:45', end: '17:30' },
+  13: { start: '18:00', end: '18:45' },
+  14: { start: '18:50', end: '19:35' },
+  15: { start: '19:40', end: '20:25' },
+  16: { start: '20:30', end: '21:15' },
+}
+
+const WEEKDAY_LABELS = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7']
+
+const clean = (value = '') => String(value).replace(/\r/g, '').replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').trim()
+const pad = (value) => String(value).padStart(2, '0')
+const isoDate = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+
+function htmlWithNewlines($, element) {
+  const clone = element.clone()
+  clone.find('br').replaceWith('\n')
+  clone.find('p, div, li').each((_, node) => { $(node).append('\n') })
+  return clone.text().replace(/\r/g, '').replace(/\u00a0/g, ' ')
+}
+
+function parseVietnameseDate(value) {
+  const match = clean(value).match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/)
+  if (!match) return null
+  const day = Number(match[1])
+  const month = Number(match[2])
+  const year = Number(match[3])
+  const date = new Date(year, month - 1, day)
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null
+  return date
+}
+
+function weekdayNumber(value) {
+  const normalized = clean(value).toLowerCase()
+  if (/cn|chủ\s*nhật/.test(normalized)) return 0
+  const number = Number(normalized.match(/\d/)?.[0])
+  return number >= 2 && number <= 7 ? number - 1 : null
+}
+
+function datesForWeekday(start, end, weekday) {
+  const dates = []
+  const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate())
+  while (cursor <= end) {
+    if (cursor.getDay() === weekday) dates.push(isoDate(cursor))
+    cursor.setDate(cursor.getDate() + 1)
+  }
+  return dates
+}
+
+export function periodsToTimeRange(periodsRaw) {
+  const numbers = String(periodsRaw || '')
+    .split(/[^0-9]+/)
+    .map(Number)
+    .filter((num) => Number.isInteger(num) && num >= 1 && num <= 16)
+    .sort((a, b) => a - b)
+
+  if (!numbers.length) {
+    const compact = clean(periodsRaw).replace(/\s/g, '')
+    return { startTime: '', endTime: '', time: compact ? `Tiết ${compact}` : '' }
+  }
+
+  const first = PERIOD_BOUNDS[numbers[0]]
+  const last = PERIOD_BOUNDS[numbers[numbers.length - 1]]
+  return {
+    startTime: first.start,
+    endTime: last.end,
+    time: `${first.start} – ${last.end}`,
+  }
+}
+
+function parseRoomMap(roomRaw) {
+  const lines = String(roomRaw || '')
+    .split('\n')
+    .map((line) => clean(line))
+    .filter(Boolean)
+  const byBlock = new Map()
+  const fallback = []
+  for (const line of lines) {
+    const match = line.match(/^\((\d+)\)\s*(.+)$/)
+    if (match) byBlock.set(match[1], clean(match[2]))
+    else fallback.push(line)
+  }
+  return {
+    defaultRoom: fallback.join(' / ') || [...byBlock.values()][0] || '',
+    byBlock,
+  }
+}
+
+export function parseStudyRegisterSchedule(scheduleText, roomText = '') {
+  const text = String(scheduleText || '')
+    .replace(/\r/g, '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n+/g, '\n')
+    .trim()
+
+  const roomInfo = parseRoomMap(roomText)
+  if (!text) {
+    return {
+      rawSchedule: '',
+      blocks: [],
+      sessions: [],
+      dates: [],
+      timeSummary: '',
+    }
+  }
+
+  const normalizedForBlocks = text.replace(/\s*(Từ\s+\d{1,2}[/.\-]\d{1,2}[/.\-]\d{4}\s+đến)/gi, '\n$1').trim()
+  const blockPattern = /Từ\s+(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{4})\s+đến\s+(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{4})\s*:\s*(?:\((\d+)\))?\s*([\s\S]*?)(?=\nTừ\s+\d|$)/gi
+  const detailPattern = /(?:Thứ\s*(\d)|((?:Chủ\s*nhật)|CN))\s+tiết\s*([\d,\s-]+?)(?:\s*\(([^)]+)\))?(?:\s+tại\s+([^\n;]+))?(?=\s*(?:Thứ\s*\d|Chủ\s*nhật|CN)\s+tiết|\n|$)/gi
+
+  const blocks = []
+  const sessionMap = new Map()
+  const times = new Set()
+
+  for (const blockMatch of normalizedForBlocks.matchAll(blockPattern)) {
+    const startRaw = blockMatch[1]
+    const endRaw = blockMatch[2]
+    const blockIndex = blockMatch[3] || String(blocks.length + 1)
+    const body = blockMatch[4] || ''
+
+    const startDateObj = parseVietnameseDate(startRaw)
+    const endDateObj = parseVietnameseDate(endRaw)
+    if (!startDateObj || !endDateObj || startDateObj > endDateObj) continue
+
+    const startDate = isoDate(startDateObj)
+    const endDate = isoDate(endDateObj)
+    const blockRoom = roomInfo.byBlock.get(blockIndex) || roomInfo.defaultRoom
+
+    for (const detailMatch of body.matchAll(detailPattern)) {
+      const dayText = detailMatch[1] ? `Thứ ${detailMatch[1]}` : detailMatch[2]
+      const weekday = weekdayNumber(dayText)
+      if (weekday === null) continue
+      const periods = clean(detailMatch[3]).replace(/\s+/g, '')
+      const studyType = clean(detailMatch[4] || '')
+      const room = clean(detailMatch[5] || blockRoom)
+      const { startTime, endTime, time } = periodsToTimeRange(periods)
+      if (time) times.add(time)
+
+      const dates = datesForWeekday(startDateObj, endDateObj, weekday)
+      blocks.push({
+        blockIndex,
+        startDate,
+        endDate,
+        weekday,
+        weekdayLabel: WEEKDAY_LABELS[weekday],
+        periods,
+        studyType,
+        startTime,
+        endTime,
+        time,
+        room,
+        dates,
+      })
+
+      for (const date of dates) {
+        const key = `${date}|${time}|${room}|${periods}|${studyType}`
+        if (!sessionMap.has(key)) {
+          sessionMap.set(key, {
+            date,
+            weekday,
+            weekdayLabel: WEEKDAY_LABELS[weekday],
+            startTime,
+            endTime,
+            time,
+            periods,
+            studyType,
+            room,
+          })
+        }
+      }
+    }
+  }
+
+  const sessions = [...sessionMap.values()].sort(
+    (a, b) => a.date.localeCompare(b.date) || (a.startTime || '').localeCompare(b.startTime || '')
+  )
+  const dates = [...new Set(sessions.map((item) => item.date))]
+  const timeSummary = [...times].join(', ')
+
+  return {
+    rawSchedule: text,
+    blocks,
+    sessions,
+    dates,
+    timeSummary,
+  }
+}
+
+export function parseCourseOptionLabel(rawLabel) {
+  const text = clean(rawLabel)
+  const creditMatch = text.match(/\(\s*(\d+(?:[.,]\d+)?)\s*TC\s*\)\s*$/i)
+  const credits = creditMatch ? Number(creditMatch[1].replace(',', '.')) : 0
+  const name = creditMatch ? clean(text.slice(0, creditMatch.index)) : text
+  return { name, credits: Number.isFinite(credits) ? credits : 0, rawLabel: text }
+}
+
+function inferCohort(className, fallbackAcademicYear = '') {
+  const match = clean(className).match(/\(([A-Z]+)(\d{2})\d*\)\s*$/i)
+  if (match) {
+    const prefix = match[1].toUpperCase()
+    const num = match[2]
+    if (prefix === 'A') return `AT${num}`
+    return `${prefix}${num}`
+  }
+  return clean(fallbackAcademicYear)
+}
+
+export function isStudyRegisterPage(html) {
+  if (typeof html !== 'string' || !html.trim()) return false
+  const $ = cheerio.load(html)
+  return (
+    $('select[name="drpCourse"]').length > 0
+    || $('#gridRegistration').length > 0
+    || $('#lblStudent').length > 0
+    || $('#hidSemester').length > 0
+  )
+}
+
+function parseTableRows($, tableSelector, mode = 'registration') {
+  const table = $(tableSelector).first()
+  if (!table.length) return []
+
+  const rows = table.find('tr').toArray()
+  const items = []
+
+  for (let idx = 0; idx < rows.length; idx += 1) {
+    const tr = $(rows[idx])
+    if (tr.hasClass('DataGridFixedHeader') || tr.find('td.cssListHeader').length > 0) continue
+
+    const cells = tr.find('td').toArray()
+    if (cells.length < 7) continue
+
+    if (mode === 'registered') {
+      const orderText = clean($(cells[0]).text())
+      const className = clean(tr.find('[id*="_lblCourseClass_"]').text() || $(cells[2]).text())
+      if (!className || className === 'Tổng' || (!orderText && !tr.find('[id*="_lblCourseClass_"]').length)) continue
+      const courseCode = clean(tr.find('[id*="_lblCourseName_"]').text() || $(cells[3]).text())
+      const scheduleText = htmlWithNewlines($, $(cells[4]))
+      const roomText = htmlWithNewlines($, $(cells[5]))
+      const teacher = clean($(cells[6]).text())
+      const maxStudents = Number.parseInt(clean($(cells[7]).text()), 10)
+      const registeredStudents = Number.parseInt(clean($(cells[8]).text()), 10)
+      const credits = Number.parseFloat(clean($(cells[9]).text()).replace(',', '.'))
+      const parsedSchedule = parseStudyRegisterSchedule(scheduleText, roomText)
+
+      items.push({
+        id: createHash('sha256').update(`reg|${courseCode}|${className}`).digest('hex').slice(0, 14),
+        className,
+        courseCode,
+        credits: Number.isFinite(credits) ? credits : 0,
+        room: clean(roomText.replace(/\n+/g, ' / ')),
+        teacher,
+        maxStudents: Number.isFinite(maxStudents) ? maxStudents : null,
+        registeredStudents: Number.isFinite(registeredStudents) ? registeredStudents : null,
+        ...parsedSchedule,
+      })
+      continue
+    }
+
+    const className = clean(tr.find('[id^="gridRegistration_lblCourseClass_"]').text() || $(cells[2]).text())
+    if (!className) continue
+    const courseCode = clean(tr.find('[id^="gridRegistration_lblCourseName_"]').text() || $(cells[3]).text())
+    const scheduleText = htmlWithNewlines($, $(cells[4]))
+    const roomText = htmlWithNewlines($, $(cells[5]))
+    const teacher = clean($(cells[6]).text())
+    const maxStudents = Number.parseInt(clean(tr.find('[id^="gridRegistration_lblExpectationStudent_"]').text() || $(cells[7]).text()), 10)
+    const registeredStudents = Number.parseInt(clean(tr.find('[id^="gridRegistration_lblCurrentStudent_"]').text() || $(cells[8]).text()), 10)
+    const radioName = clean(tr.find('input[type="radio"]').attr('name') || '')
+    const parsedSchedule = parseStudyRegisterSchedule(scheduleText, roomText)
+
+    items.push({
+      id: createHash('sha256').update(`${courseCode}|${className}`).digest('hex').slice(0, 14),
+      className,
+      courseCode,
+      room: clean(roomText.replace(/\n+/g, ' / ')),
+      teacher,
+      maxStudents: Number.isFinite(maxStudents) ? maxStudents : null,
+      registeredStudents: Number.isFinite(registeredStudents) ? registeredStudents : null,
+      radioName,
+      ...parsedSchedule,
+    })
+  }
+
+  return items
+}
+
+export function parseStudyRegisterPage(html) {
+  if (typeof html !== 'string' || !html.trim()) {
+    throw new TypeError('StudyRegister HTML must be a non-empty string')
+  }
+  const $ = cheerio.load(html)
+  const academicYears = getDropdownOptions(html, 'drpAcademicYear')
+  const fields = getDropdownOptions(html, 'drpField')
+  const courseOptions = getDropdownOptions(html, 'drpCourse').map((option) => ({
+    value: option.value,
+    selected: option.selected,
+    ...parseCourseOptionLabel(option.label),
+  }))
+
+  const selectedAcademicYear = academicYears.find((item) => item.selected)?.label || academicYears[0]?.label || ''
+  const selectedField = fields.find((item) => item.selected)?.label || fields[0]?.label || ''
+  const selectedCourseOption = courseOptions.find((item) => item.selected) || null
+
+  const student = clean($('#lblStudent').text())
+  const title = clean($('#lblTitle').text())
+  const semester = clean($('#hidSemester').attr('value') || '')
+  const term = clean($('#hidTerm').attr('value') || '')
+  const minCreditRaw = Number.parseFloat(clean($('#lblMinCredit').text() || $('#hidMinCredit').attr('value') || '0'))
+  const maxCreditRaw = Number.parseFloat(clean($('#lblMaxCredit').text() || $('#hidMaxCredit').attr('value') || '25'))
+  const registrationWindow = clean(`${$('#lblStartHourTitle').text()} ${$('#lblDuration').text()}`)
+  const errorInfo = clean($('#lblErrorInfo').text())
+  const selectedWeekDay = selectedOptionValue(html, 'drpWeekDay') || '0'
+
+  const registrationClasses = parseTableRows($, '#gridRegistration', 'registration').map((cls) => ({
+    ...cls,
+    cohort: inferCohort(cls.className, selectedAcademicYear),
+    academicYear: selectedAcademicYear,
+    field: selectedField,
+  }))
+  const registeredClasses = parseTableRows($, '#gridRegistered', 'registered')
+
+  return {
+    student,
+    title,
+    semester,
+    term,
+    minCredit: Number.isFinite(minCreditRaw) ? minCreditRaw : 0,
+    maxCredit: Number.isFinite(maxCreditRaw) ? maxCreditRaw : 25,
+    registrationWindow,
+    errorInfo,
+    selectedWeekDay,
+    academicYears,
+    fields,
+    selectedAcademicYear,
+    selectedField,
+    courseOptions,
+    selectedCourseOption,
+    registrationClasses,
+    registeredClasses,
+  }
+}
+
+export function parseStudyRegisterHtml(html) {
+  if (!isStudyRegisterPage(html)) {
+    if (looksLikeLogin(html)) {
+      throw new QldtError('SESSION_REJECTED', 'HTML này là trang đăng nhập QLĐT, không phải trang StudyRegister.aspx.', 422)
+    }
+    throw new QldtError('INVALID_STUDY_REGISTER_HTML', 'Không nhận diện được cấu trúc trang Đăng ký học (StudyRegister.aspx).', 422)
+  }
+
+  const parsed = parseStudyRegisterPage(html)
+  const coursesByKey = new Map()
+
+  for (const option of parsed.courseOptions) {
+    coursesByKey.set(option.value, {
+      courseId: option.value,
+      courseCode: '',
+      courseName: option.name,
+      credits: option.credits,
+      academicYear: parsed.selectedAcademicYear,
+      field: parsed.selectedField,
+      classes: [],
+    })
+  }
+
+  const activeCourse = parsed.selectedCourseOption
+  if (parsed.registrationClasses.length > 0) {
+    if (activeCourse && coursesByKey.has(activeCourse.value)) {
+      const target = coursesByKey.get(activeCourse.value)
+      target.courseCode = parsed.registrationClasses[0].courseCode || target.courseCode
+      target.classes = parsed.registrationClasses.map((cls) => ({
+        ...cls,
+        courseId: target.courseId,
+        courseName: target.courseName,
+        credits: target.credits,
+      }))
+    } else {
+      for (const cls of parsed.registrationClasses) {
+        const key = cls.courseCode || cls.className
+        if (!coursesByKey.has(key)) {
+          coursesByKey.set(key, {
+            courseId: key,
+            courseCode: cls.courseCode,
+            courseName: cls.className.replace(/-\d+-\d+.*$/, '').trim() || cls.courseCode,
+            credits: 0,
+            academicYear: parsed.selectedAcademicYear,
+            field: parsed.selectedField,
+            classes: [],
+          })
+        }
+        const target = coursesByKey.get(key)
+        target.classes.push({
+          ...cls,
+          courseId: target.courseId,
+          courseName: target.courseName,
+          credits: target.credits,
+        })
+      }
+    }
+  }
+
+  const courses = [...coursesByKey.values()]
+  if (!courses.length && parsed.errorInfo) {
+    throw new QldtError('STUDY_REGISTER_UNAVAILABLE', parsed.errorInfo, 422)
+  }
+
+  return {
+    mode: 'html',
+    user: parsed.student || 'HTML đã nhập',
+    student: parsed.student,
+    title: parsed.title,
+    semester: parsed.semester,
+    term: parsed.term,
+    minCredit: parsed.minCredit,
+    maxCredit: parsed.maxCredit,
+    registrationWindow: parsed.registrationWindow,
+    academicYears: parsed.academicYears.map((item) => item.label),
+    fields: parsed.fields.map((item) => item.label),
+    courses,
+    registeredClasses: parsed.registeredClasses,
+    partial: courses.some((course) => course.classes.length === 0),
+  }
+}
+
+function resolveFormPostUrl(html, pageUrl) {
+  const $ = cheerio.load(html)
+  const action = $('form').first().attr('action') || './StudyRegister.aspx'
+  try {
+    return new URL(action, pageUrl || STUDY_REGISTER_URL).toString()
+  } catch {
+    return STUDY_REGISTER_URL
+  }
+}
+
+function buildPostHeaders(postUrl) {
+  const parsed = new URL(postUrl)
+  return {
+    'content-type': 'application/x-www-form-urlencoded',
+    origin: parsed.origin,
+    referer: postUrl,
+  }
+}
+
+function ensureStudyRegisterSession(page) {
+  if (/Login\.aspx|ErrorPage_PageNotExist/i.test(page.url || '')) {
+    throw new QldtError('SESSION_REJECTED', 'Phiên đăng nhập QLĐT không hợp lệ hoặc đã bị chuyển hướng.', 401)
+  }
+  if (!isStudyRegisterPage(page.html)) {
+    if (looksLikeLogin(page.html)) {
+      throw new QldtError('SESSION_REJECTED', 'Phiên đăng nhập QLĐT không hợp lệ hoặc đã bị chuyển hướng.', 401)
+    }
+    throw new QldtError('STUDY_REGISTER_UNAVAILABLE', 'Không thể mở trang Đăng ký học (StudyRegister.aspx) trên QLĐT.', 502)
+  }
+}
+
+export async function fetchQldtStudyRegister(username, password, options = {}) {
+  const { fetchWithCookies, loginResult, limits } = await loginQldt(username, password, options)
+  const totalBudgetMs = options.totalBudgetMs || 50_000
+  const startedAt = Date.now()
+  const logger = options.logger || console
+
+  const initialPage = await qldtRequest(
+    fetchWithCookies,
+    STUDY_REGISTER_URL,
+    {
+      method: 'GET',
+      headers: { referer: loginResult.url || LOGIN_URL },
+    },
+    limits
+  )
+  ensureStudyRegisterSession(initialPage)
+
+  const initialParsed = parseStudyRegisterPage(initialPage.html)
+  if (!initialParsed.courseOptions.length && initialParsed.errorInfo) {
+    throw new QldtError('STUDY_REGISTER_UNAVAILABLE', initialParsed.errorInfo, 422)
+  }
+
+  const academicYears = initialParsed.academicYears.length
+    ? initialParsed.academicYears
+    : [{ value: '', label: initialParsed.selectedAcademicYear || 'Mặc định', selected: true }]
+  const fields = initialParsed.fields.length
+    ? initialParsed.fields
+    : [{ value: '', label: initialParsed.selectedField || 'Mặc định', selected: true }]
+
+  const coursesMap = new Map()
+  const allAcademicYears = new Set()
+  const allFields = new Set()
+  let partial = false
+
+  let currentPage = initialPage
+  let currentParsed = initialParsed
+
+  const collectCoursesInCurrentScope = async () => {
+    const scopeYear = currentParsed.selectedAcademicYear || ''
+    const scopeField = currentParsed.selectedField || ''
+    if (scopeYear) allAcademicYears.add(scopeYear)
+    if (scopeField) allFields.add(scopeField)
+
+    const optionsList = currentParsed.courseOptions
+    const preloadedCourseValue = currentParsed.selectedWeekDay === '0' ? currentParsed.selectedCourseOption?.value : null
+
+    for (const option of optionsList) {
+      const courseKey = `${scopeYear}|${scopeField}|${option.value}`
+      if (!coursesMap.has(courseKey)) {
+        coursesMap.set(courseKey, {
+          courseId: option.value,
+          courseCode: '',
+          courseName: option.name,
+          credits: option.credits,
+          academicYear: scopeYear,
+          field: scopeField,
+          classes: [],
+        })
+      }
+      const entry = coursesMap.get(courseKey)
+
+      let classRows
+      if (preloadedCourseValue && option.value === preloadedCourseValue && currentParsed.registrationClasses.length > 0) {
+        classRows = currentParsed.registrationClasses
+      } else {
+        if (Date.now() - startedAt > totalBudgetMs) {
+          partial = true
+          break
+        }
+        const postUrl = resolveFormPostUrl(currentPage.html, currentPage.url)
+        const form = formFields(currentPage.html)
+        form.set('__EVENTTARGET', '')
+        form.set('__EVENTARGUMENT', '')
+        form.set('__LASTFOCUS', '')
+        form.set('drpCourse', option.value)
+        if (form.has('drpWeekDay')) form.set('drpWeekDay', '0')
+        form.set('btnViewCourseClass', 'Hiển thị lớp')
+
+        const nextPage = await qldtRequest(
+          fetchWithCookies,
+          postUrl,
+          {
+            method: 'POST',
+            headers: buildPostHeaders(postUrl),
+            body: form,
+          },
+          limits
+        )
+        ensureStudyRegisterSession(nextPage)
+        currentPage = nextPage
+        currentParsed = parseStudyRegisterPage(nextPage.html)
+        classRows = currentParsed.registrationClasses
+      }
+
+      if (classRows.length > 0) {
+        entry.courseCode = classRows[0].courseCode || entry.courseCode
+        const seenClasses = new Set(entry.classes.map((item) => item.id))
+        for (const cls of classRows) {
+          const enriched = {
+            ...cls,
+            courseId: entry.courseId,
+            courseName: entry.courseName,
+            credits: entry.credits,
+          }
+          if (!seenClasses.has(enriched.id)) {
+            seenClasses.add(enriched.id)
+            entry.classes.push(enriched)
+          }
+        }
+      }
+    }
+  }
+
+  // First collect the initial active cohort/field immediately
+  await collectCoursesInCurrentScope()
+
+  // If multiple academic years or fields exist (e.g. multi-field registration), crawl up to 6 extra scopes
+  const extraTargets = []
+  for (const year of academicYears.slice(0, 4)) {
+    for (const field of fields.slice(0, 4)) {
+      if (year.value === (academicYears.find((y) => y.selected)?.value || academicYears[0]?.value)
+        && field.value === (fields.find((f) => f.selected)?.value || fields[0]?.value)) {
+        continue
+      }
+      extraTargets.push({ year, field })
+    }
+  }
+
+  for (const target of extraTargets.slice(0, 6)) {
+    if (Date.now() - startedAt > totalBudgetMs) {
+      partial = true
+      break
+    }
+    if (target.year.value && selectedOptionValue(currentPage.html, 'drpAcademicYear') !== target.year.value) {
+      const postUrl = resolveFormPostUrl(currentPage.html, currentPage.url)
+      const nextPage = await qldtRequest(
+        fetchWithCookies,
+        postUrl,
+        {
+          method: 'POST',
+          headers: buildPostHeaders(postUrl),
+          body: configurePostbackForm(currentPage.html, 'drpAcademicYear', 'drpAcademicYear', target.year.value),
+        },
+        limits
+      )
+      ensureStudyRegisterSession(nextPage)
+      currentPage = nextPage
+      currentParsed = parseStudyRegisterPage(nextPage.html)
+    }
+
+    if (target.field.value && selectedOptionValue(currentPage.html, 'drpField') !== target.field.value) {
+      const postUrl = resolveFormPostUrl(currentPage.html, currentPage.url)
+      const nextPage = await qldtRequest(
+        fetchWithCookies,
+        postUrl,
+        {
+          method: 'POST',
+          headers: buildPostHeaders(postUrl),
+          body: configurePostbackForm(currentPage.html, 'drpField', 'drpField', target.field.value),
+        },
+        limits
+      )
+      ensureStudyRegisterSession(nextPage)
+      currentPage = nextPage
+      currentParsed = parseStudyRegisterPage(nextPage.html)
+    }
+
+    await collectCoursesInCurrentScope()
+  }
+
+  const courses = [...coursesMap.values()]
+  logger.info(
+    '[qldt] StudyRegister fetched',
+    JSON.stringify({
+      semester: initialParsed.semester,
+      term: initialParsed.term,
+      courseCount: courses.length,
+      classCount: courses.reduce((sum, item) => sum + item.classes.length, 0),
+      partial,
+    })
+  )
+
+  return {
+    mode: 'qldt',
+    user: username,
+    student: initialParsed.student,
+    title: initialParsed.title,
+    semester: initialParsed.semester,
+    term: initialParsed.term,
+    minCredit: initialParsed.minCredit,
+    maxCredit: initialParsed.maxCredit,
+    registrationWindow: initialParsed.registrationWindow,
+    academicYears: [...allAcademicYears],
+    fields: [...allFields],
+    courses,
+    registeredClasses: initialParsed.registeredClasses,
+    partial,
+  }
+}

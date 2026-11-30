@@ -1,0 +1,110 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN" >
+<html>
+  <head>
+    <title>.: Ðăng ký môn học :.</title>
+  </head>
+  <body>
+    <form method="post" action="./StudyRegister.aspx" id="Form1">
+      <div class="aspNetHidden">
+        <input type="hidden" name="__EVENTTARGET" id="__EVENTTARGET" value="" />
+        <input type="hidden" name="__EVENTARGUMENT" id="__EVENTARGUMENT" value="" />
+        <input type="hidden" name="__LASTFOCUS" id="__LASTFOCUS" value="" />
+        <input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="MOCK_VIEWSTATE_INITIAL" />
+        <input type="hidden" name="__VIEWSTATEGENERATOR" id="__VIEWSTATEGENERATOR" value="EA1EB2D4" />
+        <input type="hidden" name="__EVENTVALIDATION" id="__EVENTVALIDATION" value="MOCK_VALIDATION_INITIAL" />
+      </div>
+
+      <span id="PageHeader1_lblUserFullName">Nguyễn Văn A(AT210000)</span>
+      <span id="lblMinCredit">0</span>
+      <span id="lblMaxCredit">25</span>
+      <span id="lblStartHourTitle">18h, </span>
+      <span id="lblDuration">07/12/2026 -&gt; 08/12/2026</span>
+
+      <select name="drpAcademicYear" id="drpAcademicYear">
+        <option selected="selected" value="8A635BA1B3344FA4B5594ABDF35F6DC8">AT21</option>
+      </select>
+      <select name="drpField" id="drpField">
+        <option selected="selected" value="CDA73249707546749745F00A021AD54F">AT21 - An to&#224;n th&#244;ng tin</option>
+      </select>
+
+      <span id="lblStudent">AT210000 - Nguyễn Văn A Lớp: AT21A - Ngành An toàn thông tin - AT21</span>
+      <span id="lblTitle">Danh sách lớp học phần có thể đăng ký học kỳ 2 năm học 2026_2027 đợt học 1</span>
+
+      <select name="drpCourse" id="drpCourse">
+        <option value="">Chọn học phần để hiển thị c&#225;c lớp học</option>
+        <option selected="selected" value="EA348931AB9948B99FFDC813F436A912">An to&#224;n điện to&#225;n đ&#225;m m&#226;y (3 TC)</option>
+        <option value="43A0DC62DD714AA68CDF76F82B71A849">An to&#224;n mạng m&#225;y t&#237;nh (3 TC)</option>
+        <option value="ED046454ACFF4A3BA8A66735A6346DF0">Chứng thực điện tử (2 TC)</option>
+        <option value="0EE641FE969B406EAAAEB0F55212F8C5">C&#244;ng nghệ web an to&#224;n (3 TC)</option>
+        <option value="E4B91FA7D6094DC7813683B7197A3277">Giao thức an to&#224;n mạng (3 TC)</option>
+        <option value="E7F2367D396A4127BC4415F26A8C3726">M&#227; độc (3 TC)</option>
+        <option value="B8011666172D4B6EBCDD25B1505B1C18">Quản l&#253; an to&#224;n th&#244;ng tin (3 TC)</option>
+      </select>
+
+      <select name="drpWeekDay" id="drpWeekDay">
+        <option selected="selected" value="0">Cả tuần</option>
+        <option value="2">Thứ 2</option>
+      </select>
+      <input type="submit" name="btnViewCourseClass" value="Hiển thị lớp" id="btnViewCourseClass" />
+
+      <table id="gridRegistration">
+        <tr class="DataGridFixedHeader">
+          <td><b>STT</b></td><td>Chọn</td><td><b>Lớp học phần</b></td><td><b>Học phần</b></td><td><b>Thời gian</b></td><td><b>Địa điểm</b></td><td><b>Giảng viên</b></td><td><b>Sĩ số</b></td><td><b>Ðã ÐK</b></td>
+        </tr>
+        <tr class="cssListItem">
+          <td><span id="gridRegistration_lblOrder_0">1</span></td>
+          <td><input type="radio" id="rdiSelect" name="AT.TM62" value="80" /></td>
+          <td><span id="gridRegistration_lblCourseClass_0">An toàn điện toán đám mây-2-26 (A2101)</span></td>
+          <td><span id="gridRegistration_lblCourseName_0">AT.TM6</span></td>
+          <td>Từ 19/04/2027 đến 25/04/2027: <b>(1)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 2 tiết 1,2,3 (LT)</b><br>Từ 10/05/2027 đến 23/05/2027: <b>(2)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 2 tiết 1,2,3 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 4 tiết 1,2,3 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 6 tiết 1,2,3 (LT)</b><br>Từ 24/05/2027 đến 13/06/2027: <b>(3)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 2 tiết 1,2,3 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 4 tiết 1,2,3 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 6 tiết 1,2,3 (LT)</b><br>Từ 14/06/2027 đến 27/06/2027: <b>(4)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 2 tiết 1,2,3 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 4 tiết 1,2,3 (LT)</b><br></td>
+          <td> 502-TA1 TA1- 8T-HN</td>
+          <td></td>
+          <td><span id="gridRegistration_lblExpectationStudent_0">80</span></td>
+          <td><span id="gridRegistration_lblCurrentStudent_0">0</span></td>
+        </tr>
+        <tr class="cssListAlternativeItem">
+          <td><span id="gridRegistration_lblOrder_1">2</span></td>
+          <td><input type="radio" id="rdiSelect" name="AT.TM62" value="80" /></td>
+          <td><span id="gridRegistration_lblCourseClass_1">An toàn điện toán đám mây-2-26 (A2102)</span></td>
+          <td><span id="gridRegistration_lblCourseName_1">AT.TM6</span></td>
+          <td>Từ 19/04/2027 đến 25/04/2027: <b>(1)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 2 tiết 7,8,9 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 4 tiết 7,8,9 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 6 tiết 7,8,9 (LT)</b><br>Từ 03/05/2027 đến 09/05/2027: <b>(2)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 4 tiết 7,8,9 (LT)</b><br>Từ 10/05/2027 đến 13/06/2027: <b>(3)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 2 tiết 7,8,9 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 4 tiết 7,8,9 (LT)</b><br>Từ 14/06/2027 đến 27/06/2027: <b>(4)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 2 tiết 7,8,9 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 4 tiết 7,8,9 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 6 tiết 7,8,9 (LT)</b><br></td>
+          <td> 502-TA1 TA1- 8T-HN</td>
+          <td></td>
+          <td><span id="gridRegistration_lblExpectationStudent_1">80</span></td>
+          <td><span id="gridRegistration_lblCurrentStudent_1">0</span></td>
+        </tr>
+        <tr class="cssListItem">
+          <td><span id="gridRegistration_lblOrder_2">3</span></td>
+          <td><input type="radio" id="rdiSelect" name="AT.TM62" value="60" /></td>
+          <td><span id="gridRegistration_lblCourseClass_2">An toàn điện toán đám mây-2-26 (A2104)</span></td>
+          <td><span id="gridRegistration_lblCourseName_2">AT.TM6</span></td>
+          <td>Từ 19/04/2027 đến 25/04/2027: <b>(1)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 3 tiết 10,11,12 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 5 tiết 10,11,12 (LT)</b><br>Từ 03/05/2027 đến 09/05/2027: <b>(2)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 3 tiết 10,11,12 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 5 tiết 10,11,12 (LT)</b><br>Từ 10/05/2027 đến 13/06/2027: <b>(3)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 3 tiết 10,11,12 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 5 tiết 10,11,12 (LT)</b><br>Từ 14/06/2027 đến 27/06/2027: <b>(4)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 2 tiết 10,11,12 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 3 tiết 10,11,12 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 5 tiết 10,11,12 (LT)</b><br></td>
+          <td> 301-TA1 TA1- 8T-HN</td>
+          <td></td>
+          <td><span id="gridRegistration_lblExpectationStudent_2">60</span></td>
+          <td><span id="gridRegistration_lblCurrentStudent_2">0</span></td>
+        </tr>
+        <tr class="cssListAlternativeItem">
+          <td><span id="gridRegistration_lblOrder_3">4</span></td>
+          <td><input type="radio" id="rdiSelect" name="AT.TM62" value="60" /></td>
+          <td><span id="gridRegistration_lblCourseClass_3">An toàn điện toán đám mây-2-26 (A2103)</span></td>
+          <td><span id="gridRegistration_lblCourseName_3">AT.TM6</span></td>
+          <td>Từ 19/04/2027 đến 25/04/2027: <b>(1)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 3 tiết 4,5,6 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 5 tiết 4,5,6 (LT)</b><br>Từ 03/05/2027 đến 09/05/2027: <b>(2)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 3 tiết 4,5,6 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 5 tiết 4,5,6 (LT)</b><br>Từ 10/05/2027 đến 13/06/2027: <b>(3)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 3 tiết 4,5,6 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 5 tiết 4,5,6 (LT)</b><br>Từ 14/06/2027 đến 27/06/2027: <b>(4)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 2 tiết 4,5,6 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 3 tiết 4,5,6 (LT)</b><br>&nbsp;&nbsp;&nbsp;<b>Thứ 5 tiết 4,5,6 (LT)</b><br></td>
+          <td> 301-TA1 TA1- 8T-HN</td>
+          <td></td>
+          <td><span id="gridRegistration_lblExpectationStudent_3">60</span></td>
+          <td><span id="gridRegistration_lblCurrentStudent_3">0</span></td>
+        </tr>
+      </table>
+
+      <input name="hidFieldId" type="hidden" id="hidFieldId" value="CDA73249707546749745F00A021AD54F" />
+      <input name="hidSemester" type="hidden" id="hidSemester" value="2026_2027_2" />
+      <input name="hidTerm" type="hidden" id="hidTerm" value="1" />
+      <input name="hidCourseId" type="hidden" id="hidCourseId" value="EA348931AB9948B99FFDC813F436A912" />
+      <input name="hidMaxCredit" type="hidden" id="hidMaxCredit" value="25" />
+      <input name="hidMinCredit" type="hidden" id="hidMinCredit" value="0" />
+      <input name="hidCourseCredit" type="hidden" id="hidCourseCredit" value="3" />
+      <span id="lblErrorInfo" style="color:Red;"></span>
+    </form>
+  </body>
+</html>

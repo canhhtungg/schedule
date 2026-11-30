@@ -10,9 +10,11 @@ import {
   buildAiSystemPrompt,
   parseAiScheduleResponse,
 } from './aiSchedule.js'
+import { buildVirtualAiSystemPrompt, parseVirtualAiResponse } from './virtualAiSchedule.js'
 import { parseDateKey } from '../src/calendarUtils.js'
 
 export const MAX_AI_BODY_BYTES = 128 * 1024
+export const MAX_VIRTUAL_AI_BODY_BYTES = 512 * 1024
 
 const API_HEADERS = {
   'cache-control': 'no-store, max-age=0',
@@ -307,6 +309,111 @@ export function createAiScheduleHandler({
         return sendJson(response, error.status, { code: error.code, message: error.message })
       }
       return sendJson(response, 500, { code: 'INTERNAL_ERROR', message: 'Không thể xử lý yêu cầu lập lịch AI lúc này.' })
+    }
+  }
+}
+
+function validateVirtualCatalog(catalog) {
+  if (!catalog || typeof catalog !== 'object' || !Array.isArray(catalog.courses)) {
+    throw new AiApiError(400, 'INVALID_CATALOG', 'Chưa có danh sách môn học/lớp học phần để AI xếp lịch.')
+  }
+  const courses = catalog.courses
+    .slice(0, 80)
+    .filter((course) => course && typeof course === 'object')
+    .map((course) => ({
+      courseId: typeof course.courseId === 'string' ? course.courseId.slice(0, 100) : '',
+      courseCode: typeof course.courseCode === 'string' ? course.courseCode.slice(0, 50) : '',
+      courseName: typeof course.courseName === 'string' ? course.courseName.slice(0, 160) : '',
+      credits: Number(course.credits) || 0,
+      academicYear: typeof course.academicYear === 'string' ? course.academicYear.slice(0, 60) : '',
+      field: typeof course.field === 'string' ? course.field.slice(0, 120) : '',
+      classes: Array.isArray(course.classes)
+        ? course.classes.slice(0, 30).filter((cls) => cls && typeof cls === 'object' && typeof cls.id === 'string').map((cls) => ({
+            id: cls.id.slice(0, 60),
+            courseId: typeof cls.courseId === 'string' ? cls.courseId.slice(0, 100) : '',
+            courseCode: typeof cls.courseCode === 'string' ? cls.courseCode.slice(0, 50) : '',
+            courseName: typeof cls.courseName === 'string' ? cls.courseName.slice(0, 160) : '',
+            credits: Number(cls.credits) || Number(course.credits) || 0,
+            className: typeof cls.className === 'string' ? cls.className.slice(0, 180) : '',
+            teacher: typeof cls.teacher === 'string' ? cls.teacher.slice(0, 120) : '',
+            room: typeof cls.room === 'string' ? cls.room.slice(0, 120) : '',
+            timeSummary: typeof cls.timeSummary === 'string' ? cls.timeSummary.slice(0, 100) : '',
+            rawSchedule: typeof cls.rawSchedule === 'string' ? cls.rawSchedule.slice(0, 400) : '',
+            maxStudents: cls.maxStudents ?? null,
+            registeredStudents: cls.registeredStudents ?? null,
+            blocks: Array.isArray(cls.blocks) ? cls.blocks.slice(0, 24) : [],
+            sessions: Array.isArray(cls.sessions) ? cls.sessions.slice(0, 120) : [],
+          }))
+        : [],
+    }))
+
+  const hasClasses = courses.some((course) => course.classes.length > 0)
+  if (!hasClasses) {
+    throw new AiApiError(400, 'EMPTY_CATALOG', 'Chưa có lớp học phần nào được tải để AI lựa chọn.')
+  }
+
+  return {
+    title: typeof catalog.title === 'string' ? catalog.title.slice(0, 200) : '',
+    semester: typeof catalog.semester === 'string' ? catalog.semester.slice(0, 40) : '',
+    minCredit: Number(catalog.minCredit) || 0,
+    maxCredit: Number(catalog.maxCredit) || 25,
+    courses,
+  }
+}
+
+export function createVirtualAiScheduleHandler({
+  env = process.env,
+  callGroq = defaultCallGroq,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  return async function virtualAiScheduleHandler(request, response) {
+    try {
+      if (request.method !== 'POST') {
+        return sendJson(response, 405, { code: 'METHOD_NOT_ALLOWED', message: 'Phương thức không được hỗ trợ.' }, { allow: 'POST' })
+      }
+
+      const config = resolveAiConfig(env)
+      if (!config) {
+        throw new AiApiError(503, 'CONFIG_NOT_READY', 'Máy chủ chưa được cấu hình GROQ_API_KEY. Hãy thêm GROQ_API_KEY vào biến môi trường (.env hoặc Vercel).')
+      }
+
+      const body = await readJson(request, MAX_VIRTUAL_AI_BODY_BYTES)
+      const messages = validateMessages(body.messages)
+      const catalog = validateVirtualCatalog(body.catalog)
+      const selectedClassIds = Array.isArray(body.selectedClassIds)
+        ? body.selectedClassIds.filter((id) => typeof id === 'string').slice(0, 50)
+        : []
+
+      const systemPrompt = buildVirtualAiSystemPrompt(catalog, selectedClassIds)
+      const rawContent = await callGroq({
+        apiKey: config.apiKey,
+        model: config.model,
+        timeoutMs: config.timeoutMs,
+        systemPrompt,
+        messages,
+        fetchImpl,
+      })
+
+      let result
+      try {
+        result = parseVirtualAiResponse(rawContent, catalog)
+      } catch {
+        throw new AiApiError(502, 'AI_PARSE_ERROR', 'Không thể đọc cấu trúc xếp lịch từ phản hồi của AI. Vui lòng thử diễn đạt lại yêu cầu.')
+      }
+
+      return sendJson(response, 200, {
+        reply: result.reply,
+        planTitle: result.planTitle,
+        selectedClassIds: result.selectedClassIds,
+        totalCredits: result.totalCredits,
+        conflicts: result.conflicts,
+        model: config.model,
+      })
+    } catch (error) {
+      if (error instanceof AiApiError) {
+        return sendJson(response, error.status, { code: error.code, message: error.message })
+      }
+      return sendJson(response, 500, { code: 'INTERNAL_ERROR', message: 'Không thể xử lý yêu cầu xếp lịch AI lúc này.' })
     }
   }
 }
