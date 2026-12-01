@@ -319,16 +319,16 @@ body { color: var(--text); background: var(--page); }
 .teal    { color: var(--c-teal-fg);    background: var(--c-teal-bg); }
 .lime    { color: var(--c-lime-fg);    background: var(--c-lime-bg); }
 
-.lesson-accent.blue, .mobile-dots i.blue, .virt-color-dot.blue, .virt-mobile-bars i.blue, .virt-detail-accent.blue { background: var(--c-blue); }
-.lesson-accent.amber, .mobile-dots i.amber, .virt-color-dot.amber, .virt-mobile-bars i.amber, .virt-detail-accent.amber { background: var(--c-amber); }
-.lesson-accent.emerald, .lesson-accent.green, .mobile-dots i.emerald, .mobile-dots i.green, .virt-color-dot.emerald, .virt-color-dot.green, .virt-mobile-bars i.emerald, .virt-mobile-bars i.green, .virt-detail-accent.emerald, .virt-detail-accent.green { background: var(--c-emerald); }
-.lesson-accent.rose, .mobile-dots i.rose, .virt-color-dot.rose, .virt-mobile-bars i.rose, .virt-detail-accent.rose { background: var(--c-rose); }
-.lesson-accent.violet, .mobile-dots i.violet, .virt-color-dot.violet, .virt-mobile-bars i.violet, .virt-detail-accent.violet { background: var(--c-violet); }
-.lesson-accent.cyan, .mobile-dots i.cyan, .virt-color-dot.cyan, .virt-mobile-bars i.cyan, .virt-detail-accent.cyan { background: var(--c-cyan); }
-.lesson-accent.orange, .mobile-dots i.orange, .virt-color-dot.orange, .virt-mobile-bars i.orange, .virt-detail-accent.orange { background: var(--c-orange); }
-.lesson-accent.pink, .mobile-dots i.pink, .virt-color-dot.pink, .virt-mobile-bars i.pink, .virt-detail-accent.pink { background: var(--c-pink); }
-.lesson-accent.teal, .mobile-dots i.teal, .virt-color-dot.teal, .virt-mobile-bars i.teal, .virt-detail-accent.teal { background: var(--c-teal); }
-.lesson-accent.lime, .mobile-dots i.lime, .virt-color-dot.lime, .virt-mobile-bars i.lime, .virt-detail-accent.lime { background: var(--c-lime); }
+.lesson-accent.blue, .mobile-dots i.blue, .virt-color-dot.blue, .virt-mobile-dots i.blue, .virt-mobile-bars i.blue, .virt-detail-accent.blue { background: var(--c-blue); }
+.lesson-accent.amber, .mobile-dots i.amber, .virt-color-dot.amber, .virt-mobile-dots i.amber, .virt-mobile-bars i.amber, .virt-detail-accent.amber { background: var(--c-amber); }
+.lesson-accent.emerald, .lesson-accent.green, .mobile-dots i.emerald, .mobile-dots i.green, .virt-color-dot.emerald, .virt-color-dot.green, .virt-mobile-dots i.emerald, .virt-mobile-dots i.green, .virt-mobile-bars i.emerald, .virt-mobile-bars i.green, .virt-detail-accent.emerald, .virt-detail-accent.green { background: var(--c-emerald); }
+.lesson-accent.rose, .mobile-dots i.rose, .virt-color-dot.rose, .virt-mobile-dots i.rose, .virt-mobile-bars i.rose, .virt-detail-accent.rose { background: var(--c-rose); }
+.lesson-accent.violet, .mobile-dots i.violet, .virt-color-dot.violet, .virt-mobile-dots i.violet, .virt-mobile-bars i.violet, .virt-detail-accent.violet { background: var(--c-violet); }
+.lesson-accent.cyan, .mobile-dots i.cyan, .virt-color-dot.cyan, .virt-mobile-dots i.cyan, .virt-mobile-bars i.cyan, .virt-detail-accent.cyan { background: var(--c-cyan); }
+.lesson-accent.orange, .mobile-dots i.orange, .virt-color-dot.orange, .virt-mobile-dots i.orange, .virt-mobile-bars i.orange, .virt-detail-accent.orange { background: var(--c-orange); }
+.lesson-accent.pink, .mobile-dots i.pink, .virt-color-dot.pink, .virt-mobile-dots i.pink, .virt-mobile-bars i.pink, .virt-detail-accent.pink { background: var(--c-pink); }
+.lesson-accent.teal, .mobile-dots i.teal, .virt-color-dot.teal, .virt-mobile-dots i.teal, .virt-mobile-bars i.teal, .virt-detail-accent.teal { background: var(--c-teal); }
+.lesson-accent.lime, .mobile-dots i.lime, .virt-color-dot.lime, .virt-mobile-dots i.lime, .virt-mobile-bars i.lime, .virt-detail-accent.lime { background: var(--c-lime); }
 
 .virt-color-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
 
@@ -499,9 +499,10 @@ body { color: var(--text); background: var(--page); }
 .virt-month-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .virt-day-cell {
   position: relative; display: flex; min-width: 0; min-height: 118px; padding: 8px 6px;
-  flex-direction: column; gap: 6px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
+  flex-direction: column; align-items: stretch; gap: 6px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
   color: var(--text); background: var(--surface); text-align: left;
 }
+.virt-day-cell > * { width: 100%; }
 .virt-day-cell:nth-child(7n) { border-right: 0; }
 .virt-day-cell:nth-last-child(-n+7) { border-bottom: 0; }
 .virt-day-cell:hover { background: var(--control-hover); }
@@ -518,6 +519,7 @@ body { color: var(--text); background: var(--page); }
 .virt-day-block.conflict { outline: 1px solid #f59e0b; }
 .virt-block-time { font-weight: 800; flex: 0 0 auto; font-variant-numeric: tabular-nums; }
 .virt-block-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.virt-mobile-dots,
 .virt-mobile-bars { display: none; }
 
 .virtual-day-strip { padding-top: 12px; border-top: 1px solid var(--border); display: grid; gap: 10px; }
@@ -557,10 +559,16 @@ body { color: var(--text); background: var(--page); }
   .virtual-action-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .virtual-ai-form { flex-direction: column; }
   .virtual-course-grid { grid-template-columns: 1fr; }
-  .virt-day-cell { min-height: 58px; padding: 5px 3px; gap: 4px; }
+  .virt-day-cell { min-height: 62px; padding: 5px 4px; align-items: stretch; gap: 3px; }
+  .virt-day-cell .date-heading { width: 100%; align-items: center; }
   .virt-day-blocks { display: none; }
-  .virt-mobile-bars { display: flex; flex-direction: column; gap: 2px; margin-top: auto; }
-  .virt-mobile-bars i { display: block; height: 4px; width: 100%; border-radius: 2px; }
+  .virt-mobile-dots,
+  .virt-mobile-bars { display: flex; width: 100%; min-height: 8px; margin-top: auto; padding-bottom: 1px; align-items: center; justify-content: center; flex-wrap: wrap; gap: 3px; }
+  .virt-mobile-dots i,
+  .virt-mobile-bars i { display: block; width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; }
   .virt-legend-name { max-width: 140px; }
   .virtual-day-strip-cards { grid-template-columns: 1fr; }
+}
+@media (max-width: 390px) {
+  .virt-day-cell { min-height: 58px; }
 }

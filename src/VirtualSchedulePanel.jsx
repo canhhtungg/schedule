@@ -1358,36 +1358,38 @@ export function VirtualSchedulePanel({ user, mode, showLunar, Icon }) {
                     <button
                       key={key}
                       type="button"
+                      aria-label={`${key}, ${dayEvents.length} buổi học`}
+                      aria-current={isSelected ? 'date' : undefined}
                       className={`virt-day-cell ${outside ? 'outside' : ''} ${lunarMark ? 'lunar-highlight' : ''} ${isSelected ? 'selected' : ''} ${hasConflict ? 'has-conflict' : ''}`}
                       onClick={() => { setCalSelected(day); setCalCursor(day) }}
                     >
-                      <div className="date-heading">
+                      <span className="date-heading">
                         <span className={`day-number ${isToday ? 'today' : ''}`}>{day.getDate()}</span>
                         {lunar && <span className="lunar-date">{lunar}</span>}
-                      </div>
+                      </span>
 
                       {dayEvents.length > 0 && (
                         <>
-                          <div className="virt-day-blocks">
+                          <span className="virt-day-blocks">
                             {dayEvents.slice(0, 4).map((ev) => (
-                              <div
+                              <span
                                 key={ev.id}
                                 className={`virt-day-block ${ev.color} ${ev.isConflict ? 'conflict' : ''}`}
                                 title={`${ev.title} (${ev.time || ''}${ev.room ? ` · ${ev.room}` : ''})`}
                               >
                                 <span className="virt-block-time">{ev.startTime || ev.time?.slice(0, 5) || ''}</span>
                                 <span className="virt-block-label">{ev.shortCode || ev.shortTitle}</span>
-                              </div>
+                              </span>
                             ))}
                             {dayEvents.length > 4 && (
                               <span className="more-events">+{dayEvents.length - 4}</span>
                             )}
-                          </div>
-                          <div className="virt-mobile-bars" aria-hidden="true">
-                            {dayEvents.slice(0, 4).map((ev) => (
+                          </span>
+                          <span className="virt-mobile-dots" aria-hidden="true">
+                            {dayEvents.slice(0, 6).map((ev) => (
                               <i key={ev.id} className={ev.color} />
                             ))}
-                          </div>
+                          </span>
                         </>
                       )}
                     </button>
