@@ -10,6 +10,7 @@ import {
   loginQldt,
   looksLikeLogin,
   qldtRequest,
+  resolveQldtBaseUrl,
   selectedOptionValue,
 } from './qldt.js'
 import { mergeVirtualCatalog } from '../src/virtualScheduleUtils.js'
@@ -661,8 +662,9 @@ async function warmUpSessionForStudyRegister(fetchWithCookies, loginResult, base
 }
 
 async function openInitialStudyRegister(username, password, options) {
-  const baseCandidates = options.baseUrl
-    ? [options.baseUrl]
+  const configuredBase = resolveQldtBaseUrl(options.baseUrl, options.env)
+  const baseCandidates = configuredBase
+    ? [configuredBase]
     : ['https://qldt.actvn.edu.vn', BASE_URL]
   const loginPaths = options.loginPath
     ? [options.loginPath]
@@ -676,7 +678,7 @@ async function openInitialStudyRegister(username, password, options) {
       try {
         auth = await loginQldt(username, password, { ...options, baseUrl, loginPath })
       } catch (error) {
-        if (error instanceof QldtError && error.code === 'INVALID_CREDENTIALS') {
+        if (error instanceof QldtError && (error.code === 'INVALID_CREDENTIALS' || error.code === 'UPSTREAM_IP_BLOCKED')) {
           throw error
         }
         lastError = error

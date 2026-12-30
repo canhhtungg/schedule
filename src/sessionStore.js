@@ -1,7 +1,7 @@
 export const SESSION_STORAGE_KEY = 'campus-planner.session.v1'
 export const SESSION_VERSION = 1
 const MAX_EVENTS = 5000
-const COLORS = new Set(['violet', 'amber', 'cyan', 'green', 'rose', 'blue'])
+const COLORS = new Set(['violet', 'amber', 'cyan', 'green', 'rose', 'blue', 'emerald', 'orange', 'pink', 'teal', 'lime'])
 
 const text = (value, max) => typeof value === 'string' ? value.slice(0, max) : ''
 

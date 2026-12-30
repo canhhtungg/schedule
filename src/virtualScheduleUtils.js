@@ -528,3 +528,47 @@ export function classifyCoursesIntoTerms(courses) {
     termMap,
   }
 }
+
+export function readSelectedVirtualSchedule(storage = globalThis.localStorage) {
+  const catalog = readVirtualCatalog(storage)
+  const plans = readVirtualPlans(storage)
+  if (!catalog || !Array.isArray(plans.selectedClassIds) || plans.selectedClassIds.length === 0) {
+    return {
+      catalog,
+      selectedClasses: [],
+      events: [],
+      totalCredits: 0,
+      courseColorMap: new Map(),
+    }
+  }
+
+  const allClasses = flattenCatalogClasses(catalog)
+  const classById = new Map(allClasses.map((cls) => [cls.id, cls]))
+  const courseOrderMap = new Map()
+  ;(catalog.courses || []).forEach((course, idx) => {
+    const key = courseKey(course)
+    if (!courseOrderMap.has(key)) courseOrderMap.set(key, idx)
+  })
+
+  const selectedClasses = plans.selectedClassIds
+    .map((id) => classById.get(id))
+    .filter(Boolean)
+    .sort((a, b) => {
+      const orderA = courseOrderMap.has(courseKey(a)) ? courseOrderMap.get(courseKey(a)) : Number.MAX_SAFE_INTEGER
+      const orderB = courseOrderMap.has(courseKey(b)) ? courseOrderMap.get(courseKey(b)) : Number.MAX_SAFE_INTEGER
+      if (orderA !== orderB) return orderA - orderB
+      return (a.className || '').localeCompare(b.className || '', 'vi')
+    })
+
+  const courseColorMap = buildCourseColorMap(catalog.courses || [])
+  const events = virtualClassesToCalendarEvents(selectedClasses, courseColorMap)
+  const totalCredits = calculateTotalCredits(selectedClasses)
+
+  return {
+    catalog,
+    selectedClasses,
+    events,
+    totalCredits,
+    courseColorMap,
+  }
+}

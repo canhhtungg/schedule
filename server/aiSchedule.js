@@ -99,16 +99,37 @@ export function summarizeExistingEvents(existingEvents, referenceDateKey) {
     .join('\n')
 }
 
-export function buildAiSystemPrompt(referenceDateKey, existingEvents = [], referenceTimeKey = '') {
+export function summarizeVirtualSelectedClasses(virtualSelectedClasses) {
+  if (!Array.isArray(virtualSelectedClasses) || virtualSelectedClasses.length === 0) {
+    return 'Chưa có môn nào được chọn trong phần Xếp lịch học ảo.'
+  }
+  return virtualSelectedClasses
+    .slice(0, 30)
+    .map((cls) => {
+      const idStr = cleanText(cls.id, 60)
+      const nameStr = cleanText(cls.className || cls.courseName, 140)
+      const codeStr = cleanText(cls.courseCode, 40)
+      const creditsStr = Number(cls.credits) > 0 ? `${Number(cls.credits)} TC` : ''
+      const schedStr = cleanText(cls.scheduleSummary, 100)
+      const sessionsCount = Number(cls.sessionCount) || 0
+      const rangeStr = cls.firstDate && cls.lastDate ? `${cls.firstDate} → ${cls.lastDate}` : ''
+      const meta = [codeStr, creditsStr, schedStr, sessionsCount ? `${sessionsCount} buổi` : '', rangeStr].filter(Boolean).join(' | ')
+      return `- [classId: ${idStr}] ${nameStr}${meta ? ` (${meta})` : ''}`
+    })
+    .join('\n')
+}
+
+export function buildAiSystemPrompt(referenceDateKey, existingEvents = [], referenceTimeKey = '', virtualSelectedClasses = []) {
   const todayKey = parseDateKey(referenceDateKey) ? referenceDateKey : bangkokDateKey()
   const nowTimeKey = normalizeTimeToken(referenceTimeKey) || bangkokTimeKey()
   const todayWeekday = weekdayLabelForDateKey(todayKey)
   const calendarRef = buildUpcomingCalendarReference(todayKey, 60)
   const yearSpecialLunarRef = buildYearLunarSpecialDaysReference(todayKey, 240)
   const busySummary = summarizeExistingEvents(existingEvents, todayKey)
+  const virtualSummary = summarizeVirtualSelectedClasses(virtualSelectedClasses)
 
   return `Bạn là Trợ lý Lập kế hoạch Lịch học thông minh của ứng dụng KMA Schedule.
-Nhiệm vụ: Phân tích yêu cầu THÊM lịch mới ("add"), SỬA/DỜI lịch đã có ("update"), hoặc XÓA lịch đã có ("delete") và trả về JSON.
+Nhiệm vụ: Phân tích yêu cầu THÊM lịch mới ("add"), SỬA/DỜI lịch đã có ("update"), hoặc XÓA lịch đã có ("delete") và trả về JSON. Bạn cũng có thể nhập trực tiếp các môn đã chọn từ phần Xếp lịch học ảo sang lịch học chính.
 
 THỜI GIAN HIỆN TẠI:
 - Bây giờ là: ${nowTimeKey} ngày ${todayKey} (${todayWeekday}), múi giờ Việt Nam (UTC+7).
@@ -118,18 +139,26 @@ THỜI GIAN HIỆN TẠI:
 DANH SÁCH LỊCH HIỆN CÓ (kèm [id: ...] để né trùng giờ, chọn lịch cần sửa hoặc xóa):
 ${busySummary}
 
+CÁC MÔN/LỚP ĐÃ CHỌN TRONG PHẦN XẾP LỊCH HỌC ẢO (kèm [classId: ...]):
+${virtualSummary}
+
 QUY TẮC BẮT BUỘC:
 1. KHÔNG TẠO LỊCH TRONG QUÁ KHỨ: Khi thêm lịch mới ("action": "add", ví dụ người dùng bảo thêm lịch trong tuần/tháng), CHỈ tạo sự kiện bắt đầu từ thời điểm hiện tại (${nowTimeKey} ngày ${todayKey}) trở đi. TUYỆT ĐỐI BỎ QUA các ngày đã qua (< ${todayKey}) và các khung giờ trong ngày hôm nay (${todayKey}) đã trôi qua (< ${nowTimeKey}) để tiết kiệm bộ nhớ và token.
-2. NẾU THÊM LỊCH MỚI: Đặt "action": "add". BẮT BUỘC tạo các sự kiện cụ thể trong mảng "events". Ngày trước mùng 1 là ngày liền trước ngày có Âm:01/MM; ngày trước rằm là ngày có Âm:14/MM. Nếu không nêu giờ cụ thể, tự chọn giờ hợp lý (VD sáng 08:00-09:00, chiều 14:00-16:00, tối 19:30-21:30) và né giờ bận.
-3. NẾU SỬA / DỜI LỊCH ĐÃ CÓ TRONG THỜI KHÓA BIỂU (VD: "dời lịch tự học tối nay sang 20h30", "đổi phòng môn An toàn mạng sang phòng 402"): Đặt "action": "update". Tìm sự kiện tương ứng trong DANH SÁCH LỊCH HIỆN CÓ, giữ nguyên "id" của nó và cập nhật các trường mới ("date", "startTime", "endTime", "title", "room",...) trong mảng "events".
-4. NẾU XÓA LỊCH ĐÃ CÓ (VD: "xóa các lịch mua đồ thắp hương", "xóa lịch ngày mai"): Đặt "action": "delete". Tìm đúng các sự kiện khớp yêu cầu trong DANH SÁCH LỊCH HIỆN CÓ và đưa vào mảng "events" (giữ nguyên "id", "date", "title") để ứng dụng xóa khỏi bảng danh sách và hủy thông báo.
-5. "date" phải là ngày DƯƠNG LỊCH "YYYY-MM-DD".
+2. NẾU THÊM LỊCH MỚI: Đặt "action": "add". BẮT BUỘC tạo các sự kiện cụ thể trong mảng "events" (hoặc điền "importVirtualClassIds" nếu lấy từ Xếp lịch học ảo). Ngày trước mùng 1 là ngày liền trước ngày có Âm:01/MM; ngày trước rằm là ngày có Âm:14/MM. Nếu người dùng dán nội dung thời khóa biểu / lịch học kỳ mới dạng văn bản, hãy tách đầy đủ từng buổi học vào mảng "events". Nếu không nêu giờ cụ thể, tự chọn giờ hợp lý (VD sáng 08:00-09:00, chiều 14:00-16:00, tối 19:30-21:30) và né giờ bận.
+3. NẾU NGƯỜI DÙNG MUỐN LẤY DỮ LIỆU TỪ CÁC MÔN ĐÃ CHỌN TRONG XẾP LỊCH ẢO (VD: "thêm các môn đã chọn ở xếp lịch ảo vào lịch", "lấy môn Mật mã bên xếp lịch ảo", "cập nhật lịch kỳ mới từ xếp lịch ảo"):
+   - Đặt "action": "add" và điền đúng các "classId" tương ứng từ danh sách CÁC MÔN/LỚP ĐÃ CHỌN TRONG PHẦN XẾP LỊCH HỌC ẢO vào mảng "importVirtualClassIds". KHÔNG cần tự liệt kê lại từng buổi của các lớp đó trong "events" vì ứng dụng sẽ tự bung đủ 100% ngày/giờ/phòng chính xác.
+   - Nếu người dùng nói rõ muốn thay thế toàn bộ lịch cũ (VD: "thay thế lịch kỳ cũ", "xóa lịch cũ và thay bằng lịch mới"), đặt "replaceSchedule": true; mặc định đặt "replaceSchedule": false (gộp thêm, giữ lịch cũ).
+4. NẾU SỬA / DỜI LỊCH ĐÃ CÓ TRONG THỜI KHÓA BIỂU (VD: "dời lịch tự học tối nay sang 20h30", "đổi phòng môn An toàn mạng sang phòng 402"): Đặt "action": "update". Tìm sự kiện tương ứng trong DANH SÁCH LỊCH HIỆN CÓ, giữ nguyên "id" của nó và cập nhật các trường mới ("date", "startTime", "endTime", "title", "room",...) trong mảng "events".
+5. NẾU XÓA LỊCH ĐÃ CÓ (VD: "xóa các lịch mua đồ thắp hương", "xóa lịch ngày mai"): Đặt "action": "delete". Tìm đúng các sự kiện khớp yêu cầu trong DANH SÁCH LỊCH HIỆN CÓ và đưa vào mảng "events" (giữ nguyên "id", "date", "title") để ứng dụng xóa khỏi bảng danh sách và hủy thông báo.
+6. "date" phải là ngày DƯƠNG LỊCH "YYYY-MM-DD".
 
 ĐỊNH DẠNG JSON BẮT BUỘC (KHÔNG BỌC MARKDOWN):
 {
   "action": "add | update | delete",
   "reply": "Lời giải thích ngắn gọn...",
   "planTitle": "Tiêu đề ngắn gọn",
+  "importVirtualClassIds": ["Chỉ điền các classId hợp lệ từ danh sách Xếp lịch ảo khi cần lấy môn từ Xếp lịch ảo, còn lại để []"],
+  "replaceSchedule": false,
   "events": [
     {
       "id": "Giữ nguyên id từ [id: ...] nếu action=update hoặc action=delete; để rỗng nếu action=add",
@@ -258,7 +287,11 @@ export function normalizeProposedEvent(rawEvent, index = 0, existingEvents = [],
   }
 }
 
-export function parseAiScheduleResponse(rawContent, existingEvents = [], { referenceDateKey = '', referenceTimeKey = '' } = {}) {
+export function parseAiScheduleResponse(
+  rawContent,
+  existingEvents = [],
+  { referenceDateKey = '', referenceTimeKey = '', virtualSelectedClasses = [] } = {}
+) {
   if (typeof rawContent !== 'string' || !rawContent.trim()) {
     throw new Error('AI không trả về dữ liệu.')
   }
@@ -293,22 +326,45 @@ export function parseAiScheduleResponse(rawContent, existingEvents = [], { refer
     .filter((item) => action !== 'add' || !isPastProposedEvent(item, referenceDateKey, referenceTimeKey))
     .sort((a, b) => a.date.localeCompare(b.date) || (a.startTime || '').localeCompare(b.startTime || '') || a.title.localeCompare(b.title))
 
+  const validVirtualIds = new Set(
+    (Array.isArray(virtualSelectedClasses) ? virtualSelectedClasses : [])
+      .map((item) => cleanText(item?.id, 60))
+      .filter(Boolean)
+  )
+  const importVirtualClassIds = []
+  const seenVirtualIds = new Set()
+  if (action === 'add' && Array.isArray(parsed.importVirtualClassIds)) {
+    for (const rawId of parsed.importVirtualClassIds) {
+      const id = cleanText(rawId, 60)
+      if (id && validVirtualIds.has(id) && !seenVirtualIds.has(id)) {
+        seenVirtualIds.add(id)
+        importVirtualClassIds.push(id)
+      }
+    }
+  }
+  const replaceSchedule = action === 'add' && parsed.replaceSchedule === true
+
+  const hasPlan = events.length > 0 || importVirtualClassIds.length > 0
   const reply = cleanText(parsed.reply, 3000) || (
-    events.length
+    hasPlan
       ? (action === 'delete'
         ? `Mình đã tìm thấy ${events.length} sự kiện cần xóa theo yêu cầu của bạn. Hãy kiểm tra và bấm xác nhận xóa nhé!`
         : action === 'update'
           ? `Mình đã chuẩn bị ${events.length} cập nhật cho lịch hiện có của bạn. Hãy kiểm tra và bấm xác nhận nhé!`
-          : `Mình đã lập kế hoạch gồm ${events.length} sự kiện theo yêu cầu của bạn. Bạn hãy kiểm tra và bấm chốt để thêm vào lịch nhé!`)
+          : importVirtualClassIds.length
+            ? `Mình đã lấy ${importVirtualClassIds.length} lớp từ Xếp lịch học ảo theo yêu cầu của bạn. Hãy kiểm tra và bấm chốt để cập nhật lịch nhé!`
+            : `Mình đã lập kế hoạch gồm ${events.length} sự kiện theo yêu cầu của bạn. Bạn hãy kiểm tra và bấm chốt để thêm vào lịch nhé!`)
       : 'Mình chưa tìm thấy thông tin ngày giờ cụ thể. Bạn có thể mô tả rõ hơn thời gian và nội dung lịch mong muốn không?'
   )
   const planTitle = cleanText(parsed.planTitle, 160) || (
-    events.length
+    hasPlan
       ? (action === 'delete'
         ? `Danh sách lịch cần xóa (${events.length} lịch)`
         : action === 'update'
           ? `Danh sách lịch cập nhật (${events.length} lịch)`
-          : `Kế hoạch đề xuất (${events.length} lịch)`)
+          : importVirtualClassIds.length
+            ? `Cập nhật từ Xếp lịch ảo (${importVirtualClassIds.length} lớp)`
+            : `Kế hoạch đề xuất (${events.length} lịch)`)
       : ''
   )
 
@@ -317,5 +373,7 @@ export function parseAiScheduleResponse(rawContent, existingEvents = [], { refer
     reply,
     planTitle,
     events,
+    importVirtualClassIds,
+    replaceSchedule,
   }
 }

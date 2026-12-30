@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { dateKey, parseDateKey } from './calendarUtils.js'
 import { findEventConflicts } from './scheduleUtils.js'
 import { formatTimeRange } from './timeUtils.js'
+import {
+  buildScheduleSummaryLabel,
+  readSelectedVirtualSchedule,
+  virtualClassesToCalendarEvents,
+} from './virtualScheduleUtils.js'
 
 const WEEKDAY_NAMES = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']
 const COLOR_OPTIONS = [
@@ -9,8 +14,13 @@ const COLOR_OPTIONS = [
   { value: 'amber', label: 'Vàng cam' },
   { value: 'cyan', label: 'Xanh ngọc' },
   { value: 'green', label: 'Xanh lá' },
+  { value: 'emerald', label: 'Ngọc lục' },
   { value: 'rose', label: 'Hồng' },
   { value: 'blue', label: 'Xanh dương' },
+  { value: 'orange', label: 'Cam' },
+  { value: 'pink', label: 'Hồng đậm' },
+  { value: 'teal', label: 'Xanh lam' },
+  { value: 'lime', label: 'Xanh chanh' },
 ]
 
 function formatDisplayDate(dateStr) {
@@ -72,10 +82,13 @@ function PlanCard({
   action = 'add',
   planTitle,
   items,
+  replaceSchedule = false,
   committedCount,
+  committedStrategy = 'merge',
   firstDate,
   onToggleItem,
   onToggleAll,
+  onToggleReplace,
   onUpdateItem,
   onDeleteItem,
   onCommit,
@@ -335,23 +348,31 @@ function PlanCard({
                   ? <>Đã xóa thành công <strong>{committedCount}</strong> sự kiện khỏi lịch học và cập nhật hủy lịch thông báo!</>
                   : isUpdateAction
                     ? <>Đã cập nhật thành công <strong>{committedCount}</strong> sự kiện trong lịch học và đồng bộ thông báo!</>
-                    : <>Đã thêm thành công <strong>{committedCount}</strong> sự kiện vào lịch học của bạn!</>}
+                    : committedStrategy === 'replace'
+                      ? <>Đã thay thế toàn bộ lịch cũ bằng <strong>{committedCount}</strong> sự kiện mới!</>
+                      : <>Đã thêm thành công <strong>{committedCount}</strong> sự kiện vào lịch học của bạn!</>}
               </span>
-              {!isDeleteAction && (
-                <div className="ai-committed-dates">
-                  {[...new Set(items.filter((i) => i.selected).map((i) => i.date))].sort().map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      className="ai-date-jump-chip"
-                      onClick={() => onOpenCalendarDate(d)}
-                    >
-                      <Icon name="calendar" size={13} />
-                      {formatDisplayDate(d)}
-                    </button>
-                  ))}
-                </div>
-              )}
+              {!isDeleteAction && (() => {
+                const uniqueDates = [...new Set(items.filter((i) => i.selected).map((i) => i.date))].sort()
+                const visibleDates = uniqueDates.slice(0, 8)
+                const extraCount = uniqueDates.length - visibleDates.length
+                return (
+                  <div className="ai-committed-dates">
+                    {visibleDates.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        className="ai-date-jump-chip"
+                        onClick={() => onOpenCalendarDate(d)}
+                      >
+                        <Icon name="calendar" size={13} />
+                        {formatDisplayDate(d)}
+                      </button>
+                    ))}
+                    {extraCount > 0 && <span className="ai-date-more-pill">+{extraCount} ngày khác</span>}
+                  </div>
+                )
+              })()}
             </div>
             {firstDate && (
               <button
@@ -366,23 +387,37 @@ function PlanCard({
           </div>
         ) : (
           <>
-            <span className="ai-plan-hint">
-              {isDeleteAction
-                ? 'Kiểm tra các lịch cần xóa ở trên rồi bấm xác nhận để xóa khỏi lịch và hủy thông báo.'
-                : 'Bạn có thể sửa trực tiếp ở trên hoặc nhắn thêm bên dưới để AI điều chỉnh lại kế hoạch.'}
-            </span>
+            <div className="ai-plan-footer-left">
+              <span className="ai-plan-hint">
+                {isDeleteAction
+                  ? 'Kiểm tra các lịch cần xóa ở trên rồi bấm xác nhận để xóa khỏi lịch và hủy thông báo.'
+                  : 'Bạn có thể sửa trực tiếp ở trên hoặc nhắn thêm bên dưới để AI điều chỉnh lại kế hoạch.'}
+              </span>
+              {action === 'add' && (
+                <label className="ai-checkbox-label ai-replace-toggle">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(replaceSchedule)}
+                    onChange={(e) => onToggleReplace?.(messageId, e.target.checked)}
+                  />
+                  <span>Thay thế toàn bộ lịch cũ (thay vì gộp thêm)</span>
+                </label>
+              )}
+            </div>
             <button
               type="button"
-              className={`ai-commit-button ${isDeleteAction ? 'danger' : ''}`}
+              className={`ai-commit-button ${isDeleteAction ? 'danger' : (action === 'add' && replaceSchedule ? 'warning' : '')}`}
               disabled={selectedItems.length === 0}
-              onClick={() => onCommit(messageId, selectedItems, action)}
+              onClick={() => onCommit(messageId, selectedItems, action, replaceSchedule)}
             >
               <Icon name={isDeleteAction ? 'trash' : 'check'} size={16} />
               {isDeleteAction
                 ? `Xác nhận xóa ${selectedItems.length} lịch & hủy thông báo`
                 : isUpdateAction
                   ? `Xác nhận cập nhật ${selectedItems.length} lịch`
-                  : `Chốt & Thêm ${selectedItems.length} lịch vào thời khóa biểu`}
+                  : replaceSchedule
+                    ? `Thay thế toàn bộ bằng ${selectedItems.length} lịch`
+                    : `Chốt & Gộp ${selectedItems.length} lịch vào thời khóa biểu`}
             </button>
           </>
         )}
@@ -391,14 +426,28 @@ function PlanCard({
   )
 }
 
-export function AiSchedulePanel({ events, onCommitEvents, onUpdateEvents, onDeleteEvents, onOpenCalendarDate, Icon }) {
+export function AiSchedulePanel({
+  events,
+  onCommitEvents,
+  onApplyScheduleUpdate,
+  onUpdateEvents,
+  onDeleteEvents,
+  onOpenCalendarDate,
+  onOpenVirtual,
+  Icon,
+}) {
   const [serverStatus, setServerStatus] = useState({ loading: true, available: true, model: '', message: '' })
+  const [virtualSnapshot, setVirtualSnapshot] = useState(() => readSelectedVirtualSchedule())
   const [messages, setMessages] = useState(() => readStoredAiMessages())
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const chatEndRef = useRef(null)
   const inputRef = useRef(null)
+
+  useEffect(() => {
+    setVirtualSnapshot(readSelectedVirtualSchedule())
+  }, [])
 
   useEffect(() => {
     writeStoredAiMessages(messages)
@@ -440,11 +489,37 @@ export function AiSchedulePanel({ events, onCommitEvents, onUpdateEvents, onDele
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages.length, sending])
 
+  const stageVirtualSchedule = () => {
+    setError('')
+    const freshVirtual = readSelectedVirtualSchedule()
+    setVirtualSnapshot(freshVirtual)
+    if (!freshVirtual.events.length) {
+      setError('Bạn chưa chọn môn/lớp nào trong phần Xếp lịch học ảo.')
+      return
+    }
+    const planItems = enrichProposedEvents(freshVirtual.events, events, 'add')
+    const classNames = freshVirtual.selectedClasses.map((c) => c.className || c.courseName).filter(Boolean)
+    const assistantMessage = {
+      id: `ai-virt-${Date.now()}`,
+      role: 'assistant',
+      action: 'add',
+      replaceSchedule: false,
+      content: `Mình đã lấy dữ liệu từ ${freshVirtual.selectedClasses.length} lớp đã chọn trong Xếp lịch ảo (${freshVirtual.totalCredits} TC · ${planItems.length} buổi): ${classNames.join(', ')}. Bạn kiểm tra rồi bấm chốt để gộp thêm hoặc tích chọn thay thế toàn bộ lịch cũ nhé.`,
+      planTitle: `Lịch từ Xếp lịch ảo (${freshVirtual.selectedClasses.length} lớp · ${planItems.length} buổi)`,
+      planItems,
+      committedCount: 0,
+    }
+    setMessages((current) => [...current, assistantMessage])
+  }
+
   const sendPrompt = async (promptText) => {
     const trimmed = String(promptText ?? input).trim()
     if (!trimmed || sending) return
 
     setError('')
+    const freshVirtual = readSelectedVirtualSchedule()
+    setVirtualSnapshot(freshVirtual)
+
     const userMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
@@ -472,13 +547,28 @@ export function AiSchedulePanel({ events, onCommitEvents, onUpdateEvents, onDele
             action: msg.action || 'add',
             reply: msg.content,
             planTitle: msg.planTitle,
-            events: msg.planItems.map(({ id, date, startTime, endTime, title, code, room, teacher, color }) => ({
+            events: msg.planItems.slice(0, 20).map(({ id, date, startTime, endTime, title, code, room, teacher, color }) => ({
               id, date, startTime, endTime, title, code, room, teacher, color,
             })),
           })
           return { role: 'assistant', content: summaryJson.slice(0, 1800) }
         }
         return { role: msg.role, content: msg.content.slice(0, 600) }
+      })
+
+      const virtualSelectedClasses = freshVirtual.selectedClasses.map((cls) => {
+        const dates = (cls.sessions || []).map((s) => s?.date).filter(Boolean).sort()
+        return {
+          id: cls.id,
+          className: cls.className || cls.courseName || '',
+          courseName: cls.courseName || '',
+          courseCode: cls.courseCode || '',
+          credits: Number(cls.credits) || 0,
+          scheduleSummary: buildScheduleSummaryLabel(cls),
+          sessionCount: Array.isArray(cls.sessions) ? cls.sessions.length : 0,
+          firstDate: dates[0] || '',
+          lastDate: dates.at(-1) || '',
+        }
       })
 
       const now = new Date()
@@ -492,6 +582,7 @@ export function AiSchedulePanel({ events, onCommitEvents, onUpdateEvents, onDele
           referenceDate: dateKey(now),
           referenceTime,
           existingEvents: events.slice(0, 200).map(({ id, date, title, time, room, code, color }) => ({ id, date, title, time, room, code, color })),
+          virtualSelectedClasses,
         }),
       })
 
@@ -501,11 +592,21 @@ export function AiSchedulePanel({ events, onCommitEvents, onUpdateEvents, onDele
       }
 
       const action = payload.action === 'delete' ? 'delete' : (payload.action === 'update' ? 'update' : 'add')
-      const planItems = enrichProposedEvents(payload.events || [], events, action)
+      const importedIds = Array.isArray(payload.importVirtualClassIds) ? payload.importVirtualClassIds : []
+      let expandedVirtualEvents = []
+      if (action === 'add' && importedIds.length > 0) {
+        const idSet = new Set(importedIds)
+        const matchedClasses = freshVirtual.selectedClasses.filter((cls) => idSet.has(cls.id))
+        expandedVirtualEvents = virtualClassesToCalendarEvents(matchedClasses, freshVirtual.courseColorMap)
+      }
+
+      const combinedEvents = [...expandedVirtualEvents, ...(payload.events || [])]
+      const planItems = enrichProposedEvents(combinedEvents, events, action)
       const assistantMessage = {
         id: `ai-${Date.now()}`,
         role: 'assistant',
         action,
+        replaceSchedule: Boolean(payload.replaceSchedule),
         content: payload.reply || 'Mình đã phân tích yêu cầu của bạn.',
         planTitle: payload.planTitle || '',
         planItems,
@@ -564,6 +665,12 @@ export function AiSchedulePanel({ events, onCommitEvents, onUpdateEvents, onDele
     )
   }
 
+  const toggleReplace = (messageId, checked) => {
+    setMessages((current) =>
+      current.map((msg) => (msg.id === messageId ? { ...msg, replaceSchedule: checked } : msg))
+    )
+  }
+
   const updateItem = (messageId, itemId, updatedFields) => {
     setMessages((current) =>
       current.map((msg) => {
@@ -589,7 +696,7 @@ export function AiSchedulePanel({ events, onCommitEvents, onUpdateEvents, onDele
     )
   }
 
-  const commitPlan = (messageId, selectedItems, action = 'add') => {
+  const commitPlan = (messageId, selectedItems, action = 'add', replaceSchedule = false) => {
     if (!selectedItems.length) return
     const sortedDates = selectedItems.map((i) => i.date).sort()
     if (action === 'delete') {
@@ -620,11 +727,26 @@ export function AiSchedulePanel({ events, onCommitEvents, onUpdateEvents, onDele
       )
       return
     }
-    onCommitEvents(selectedItems)
+
+    const strategy = replaceSchedule ? 'replace' : 'merge'
+    if (strategy === 'replace' && events.length > 0) {
+      if (!window.confirm(`Thay thế toàn bộ ${events.length} sự kiện hiện có bằng ${selectedItems.length} lịch mới?`)) {
+        return
+      }
+    }
+
+    let finalCount = selectedItems.length
+    if (onApplyScheduleUpdate) {
+      const result = onApplyScheduleUpdate(selectedItems, strategy)
+      finalCount = result.addedCount || selectedItems.length
+    } else {
+      onCommitEvents(selectedItems)
+    }
+
     setMessages((current) =>
       current.map((msg) =>
         msg.id === messageId
-          ? { ...msg, committedCount: selectedItems.length, firstCommittedDate: sortedDates[0] }
+          ? { ...msg, committedCount: finalCount, committedStrategy: strategy, firstCommittedDate: sortedDates[0] }
           : msg
       )
     )
@@ -643,17 +765,30 @@ export function AiSchedulePanel({ events, onCommitEvents, onUpdateEvents, onDele
                 : 'Chưa cấu hình GROQ_API_KEY trên server'}
           </span>
         </div>
-        {messages.length > 0 && (
-          <button type="button" className="ai-reset-button" onClick={resetChat}>
-            Cuộc trò chuyện mới
-          </button>
-        )}
+        <div className="ai-toolbar-actions">
+          {virtualSnapshot.selectedClasses.length > 0 && (
+            <button
+              type="button"
+              className="ai-virtual-quick-btn"
+              onClick={stageVirtualSchedule}
+              disabled={sending}
+            >
+              <Icon name="grid" size={14} />
+              Lấy từ Xếp lịch ảo ({virtualSnapshot.selectedClasses.length} lớp)
+            </button>
+          )}
+          {messages.length > 0 && (
+            <button type="button" className="ai-reset-button" onClick={resetChat}>
+              Cuộc trò chuyện mới
+            </button>
+          )}
+        </div>
       </div>
 
       {!serverStatus.loading && !serverStatus.available && (
         <div className="ai-config-warning" role="alert">
           <strong>Máy chủ chưa cấu hình GROQ_API_KEY.</strong>
-          <p>Hãy thêm biến môi trường <code>GROQ_API_KEY</code> vào file <code>.env</code> (khi chạy local) hoặc phần Environment Variables trên Vercel để bắt đầu tạo lịch thông minh với Groq.</p>
+          <p>Hãy thêm biến môi trường <code>GROQ_API_KEY</code> vào file <code>.env</code> (khi chạy local) hoặc phần Environment Variables trên Vercel để bắt đầu tạo lịch thông minh với Groq. Bạn vẫn có thể bấm nút lấy dữ liệu trực tiếp từ Xếp lịch ảo ở trên.</p>
         </div>
       )}
 
@@ -665,8 +800,39 @@ export function AiSchedulePanel({ events, onCommitEvents, onUpdateEvents, onDele
             </div>
             <h2>Trợ lý lập kế hoạch học tập AI</h2>
             <p>
-              Nhập lịch trình bạn muốn thêm, chỉnh sửa hoặc xóa bên dưới. AI sẽ tự động phân tích, đối chiếu với lịch hiện có để tạo danh sách sự kiện hoặc chọn đúng các lịch cần sửa/xóa cho bạn.
+              Nhập hoặc dán lịch học kỳ mới bạn muốn thêm, sửa, xóa — hoặc yêu cầu AI tự lấy dữ liệu từ các môn đã chọn trong phần <strong>Xếp lịch học ảo</strong> để cập nhật sang lịch chính.
             </p>
+            {virtualSnapshot.selectedClasses.length > 0 ? (
+              <div className="ai-virtual-welcome-box">
+                <p className="ai-virtual-welcome-meta">
+                  Đang có <strong>{virtualSnapshot.selectedClasses.length} lớp</strong> ({virtualSnapshot.totalCredits} TC · {virtualSnapshot.events.length} buổi) đã chọn bên Xếp lịch ảo.
+                </p>
+                <div className="ai-virtual-welcome-actions">
+                  <button type="button" className="ai-btn-primary" onClick={stageVirtualSchedule}>
+                    <Icon name="grid" size={14} />
+                    Nạp nhanh {virtualSnapshot.selectedClasses.length} lớp vào lịch
+                  </button>
+                  {serverStatus.available && (
+                    <button
+                      type="button"
+                      className="ai-btn-secondary"
+                      onClick={() => sendPrompt('Lấy tất cả các môn mình đã chọn trong phần Xếp lịch ảo để cập nhật vào lịch học chính')}
+                    >
+                      Nhờ AI rà soát &amp; thêm giúp
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              onOpenVirtual && (
+                <div className="ai-virtual-welcome-actions">
+                  <button type="button" className="ai-btn-secondary" onClick={onOpenVirtual}>
+                    <Icon name="grid" size={14} />
+                    Chọn môn ở Xếp lịch học ảo
+                  </button>
+                </div>
+              )
+            )}
           </div>
         ) : (
           <div className="ai-messages-list">
@@ -685,10 +851,13 @@ export function AiSchedulePanel({ events, onCommitEvents, onUpdateEvents, onDele
                       action={msg.action || 'add'}
                       planTitle={msg.planTitle}
                       items={msg.planItems}
+                      replaceSchedule={Boolean(msg.replaceSchedule)}
                       committedCount={msg.committedCount}
+                      committedStrategy={msg.committedStrategy || 'merge'}
                       firstDate={msg.firstCommittedDate || msg.planItems[0]?.date}
                       onToggleItem={toggleItem}
                       onToggleAll={toggleAll}
+                      onToggleReplace={toggleReplace}
                       onUpdateItem={updateItem}
                       onDeleteItem={deleteItem}
                       onCommit={commitPlan}
@@ -734,7 +903,7 @@ export function AiSchedulePanel({ events, onCommitEvents, onUpdateEvents, onDele
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Nhập lịch trình muốn thêm, sửa hoặc yêu cầu xóa lịch…"
+          placeholder="Nhập/dán lịch học mới, sửa/xóa lịch hoặc nhắn “lấy các môn đã chọn ở xếp lịch ảo”…"
           disabled={sending}
         />
         <button

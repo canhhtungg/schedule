@@ -44,3 +44,18 @@ test('rejects corrupt or structurally invalid stored sessions', () => {
   store.setItem(SESSION_STORAGE_KEY, JSON.stringify({ version: 1, mode: 'qldt', user: 'A', events: [{ date: 'bad', title: 'X' }] }))
   assert.equal(readStoredSession(store), null)
 })
+
+test('preserves extended palette colors imported from virtual schedule', () => {
+  const store = storage()
+  const saved = writeStoredSession(store, {
+    mode: 'import',
+    user: 'AT210153',
+    events: [
+      { id: 'v1', date: '2027-04-19', title: 'Đám mây', code: 'AT.TM6', time: '07:00 – 09:25', room: '502-TA1', teacher: '', color: 'emerald' },
+      { id: 'v2', date: '2027-04-20', title: 'Giao thức', code: 'AT.AM2', time: '15:05 – 17:30', room: '302-TA1', teacher: '', color: 'orange' },
+    ],
+  })
+  assert.equal(saved.events[0].color, 'emerald')
+  assert.equal(saved.events[1].color, 'orange')
+  assert.equal(readStoredSession(store).events[0].color, 'emerald')
+})

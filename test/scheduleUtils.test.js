@@ -101,3 +101,44 @@ test('findEventConflicts detects overlapping time ranges on the same date', () =
   const nonOverlapping = findEventConflicts(existing, { date: '2026-10-02', startTime: '16:00', endTime: '18:00', title: 'Tập gym' })
   assert.equal(nonOverlapping.length, 0)
 })
+
+test('applyScheduleUpdate merges incoming events without duplicates and preserves personal events by default', async () => {
+  const { applyScheduleUpdate } = await import('../src/scheduleUtils.js')
+  const existing = [
+    { id: 'personal-1', date: '2026-10-01', title: 'Họp nhóm đồ án', code: 'NOTE', time: '19:00 – 20:30', room: 'Online', teacher: '', color: 'amber' },
+    { id: 'class-1', date: '2026-10-02', title: 'An toàn mạng', code: 'AT1', time: '07:00 – 09:25', room: '301', teacher: 'Thầy A', color: 'blue' },
+  ]
+  const incoming = [
+    { date: '2026-10-02', title: 'an toàn mạng', code: 'AT1', time: '07:00 – 09:25', room: '301', teacher: 'Thầy A', color: 'blue' }, // duplicate
+    { date: '2027-02-15', title: 'Mật mã nâng cao', code: 'AT2', time: '13:20 – 15:50', room: '502-TA1', teacher: 'TS. B', color: 'emerald' },
+  ]
+
+  const merged = applyScheduleUpdate(existing, incoming, 'merge')
+  assert.equal(merged.strategy, 'merge')
+  assert.equal(merged.addedCount, 1)
+  assert.equal(merged.skippedCount, 1)
+  assert.equal(merged.events.length, 3)
+  assert.ok(merged.events.some((ev) => ev.id === 'personal-1'))
+  assert.equal(merged.events.find((ev) => ev.code === 'AT2')?.color, 'emerald')
+})
+
+test('applyScheduleUpdate replaces entire schedule cleanly when strategy is replace', async () => {
+  const { applyScheduleUpdate } = await import('../src/scheduleUtils.js')
+  const existing = [
+    { id: 'old-1', date: '2026-10-01', title: 'Môn kỳ cũ', code: 'OLD', time: '07:00 – 09:25', room: '101', teacher: '', color: 'violet' },
+  ]
+  const incoming = [
+    { date: '2027-02-16', title: 'Môn kỳ mới B', code: 'NEW2', time: '09:35 – 12:00', room: '202', teacher: '', color: 'teal' },
+    { date: '2027-02-15', title: 'Môn kỳ mới A', code: 'NEW1', time: '07:00 – 09:25', room: '201', teacher: '', color: 'orange' },
+    { date: '2027-02-15', title: 'Môn kỳ mới A', code: 'NEW1', time: '07:00 – 09:25', room: '201', teacher: '', color: 'orange' }, // dup in incoming
+  ]
+
+  const replaced = applyScheduleUpdate(existing, incoming, 'replace')
+  assert.equal(replaced.strategy, 'replace')
+  assert.equal(replaced.addedCount, 2)
+  assert.equal(replaced.skippedCount, 1)
+  assert.equal(replaced.events.length, 2)
+  assert.deepEqual(replaced.events.map((ev) => ev.code), ['NEW1', 'NEW2'])
+  assert.equal(replaced.events[0].color, 'orange')
+  assert.equal(replaced.events[1].color, 'teal')
+})

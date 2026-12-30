@@ -261,3 +261,46 @@ test('formFields omits disabled controls and empty selects to satisfy ASP.NET Ev
   assert.equal(fields.has('drpCourseMark'), false)
   assert.equal(fields.has('drpDisabled'), false)
 })
+
+test('fetchQldtSchedule detects QLĐT 403 VPN/IP block and fails fast without redundant retries', async () => {
+  let calls = 0
+  const blockedHtml = `<!DOCTYPE html><html><head><title>403 - Access Denied</title></head><body>
+    <h1>403 - Access Denied</h1>
+    <p>Please turn off your VPN or proxy to continue.</p>
+    <p class="vn" lang="vi">Vui lòng tắt VPN hoặc Proxy để tiếp tục truy cập.</p>
+  </body></html>`
+
+  const fetchImpl = async () => {
+    calls += 1
+    return new Response(blockedHtml, { status: 403, headers: { 'content-type': 'text/html' } })
+  }
+
+  await assert.rejects(fetchQldtSchedule('AT210153', 'secret', { fetchImpl }), (error) => {
+    assert.ok(error instanceof QldtError)
+    assert.equal(error.code, 'UPSTREAM_IP_BLOCKED')
+    assert.match(error.message, /403/)
+    assert.match(error.message, /VPN|IP/i)
+    return true
+  })
+  assert.equal(calls, 1)
+})
+
+test('fetchQldtSchedule uses configured QLDT_BASE_URL override when provided via env', async () => {
+  const seenUrls = []
+  const fetchImpl = async (url) => {
+    seenUrls.push(String(url))
+    return new Response('<html><h1>403 - Access Denied</h1><p>Please turn off your VPN or proxy</p></html>', {
+      status: 403,
+      headers: { 'content-type': 'text/html' },
+    })
+  }
+
+  await assert.rejects(
+    fetchQldtSchedule('AT210153', 'secret', {
+      fetchImpl,
+      env: { QLDT_BASE_URL: 'https://relay.example.vn///' },
+    }),
+    (error) => error instanceof QldtError && error.code === 'UPSTREAM_IP_BLOCKED'
+  )
+  assert.deepEqual(seenUrls, ['https://relay.example.vn/CMCSoft.IU.Web.Info/Login.aspx'])
+})

@@ -145,6 +145,25 @@ function validateExistingEvents(events) {
     }))
 }
 
+function validateVirtualSelectedClasses(classes) {
+  if (classes === undefined || classes === null) return []
+  if (!Array.isArray(classes)) return []
+  return classes
+    .slice(0, 30)
+    .filter((item) => item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim())
+    .map((item) => ({
+      id: item.id.trim().slice(0, 60),
+      className: typeof item.className === 'string' ? item.className.slice(0, 180) : '',
+      courseName: typeof item.courseName === 'string' ? item.courseName.slice(0, 160) : '',
+      courseCode: typeof item.courseCode === 'string' ? item.courseCode.slice(0, 50) : '',
+      credits: Number(item.credits) || 0,
+      scheduleSummary: typeof item.scheduleSummary === 'string' ? item.scheduleSummary.slice(0, 140) : '',
+      sessionCount: Number(item.sessionCount) || 0,
+      firstDate: typeof item.firstDate === 'string' ? item.firstDate.slice(0, 10) : '',
+      lastDate: typeof item.lastDate === 'string' ? item.lastDate.slice(0, 10) : '',
+    }))
+}
+
 function isModelUnavailableOrOverLimitError(status, errorPayload) {
   if (status === 404 || status === 413) return true
   const code = String(errorPayload?.code || '').toLowerCase()
@@ -312,6 +331,7 @@ export function createAiScheduleHandler({
       const body = await readJson(request, MAX_AI_BODY_BYTES)
       const messages = validateMessages(body.messages)
       const existingEvents = validateExistingEvents(body.existingEvents)
+      const virtualSelectedClasses = validateVirtualSelectedClasses(body.virtualSelectedClasses)
       const nowMs = now()
       const requestedRefDate = typeof body.referenceDate === 'string' && parseDateKey(body.referenceDate)
         ? body.referenceDate
@@ -320,7 +340,7 @@ export function createAiScheduleHandler({
         ? body.referenceTime.trim()
         : bangkokTimeKey(nowMs)
 
-      const systemPrompt = buildAiSystemPrompt(requestedRefDate, existingEvents, requestedRefTime)
+      const systemPrompt = buildAiSystemPrompt(requestedRefDate, existingEvents, requestedRefTime, virtualSelectedClasses)
       const rawContent = await callGroq({
         apiKey: config.apiKey,
         model: config.model,
@@ -335,6 +355,7 @@ export function createAiScheduleHandler({
         result = parseAiScheduleResponse(rawContent, existingEvents, {
           referenceDateKey: requestedRefDate,
           referenceTimeKey: requestedRefTime,
+          virtualSelectedClasses,
         })
       } catch {
         throw new AiApiError(502, 'AI_PARSE_ERROR', 'Không thể đọc cấu trúc lịch từ phản hồi của AI. Vui lòng thử diễn đạt lại yêu cầu.')
@@ -345,6 +366,8 @@ export function createAiScheduleHandler({
         reply: result.reply,
         planTitle: result.planTitle,
         events: result.events,
+        importVirtualClassIds: result.importVirtualClassIds,
+        replaceSchedule: result.replaceSchedule,
         referenceDate: requestedRefDate,
         model: config.model,
       })

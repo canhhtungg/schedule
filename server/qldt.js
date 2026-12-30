@@ -57,6 +57,18 @@ function requestOptions(options, timeoutMs) {
   }
 }
 
+export function resolveQldtBaseUrl(explicitBaseUrl, env = process.env) {
+  const raw = typeof explicitBaseUrl === 'string' && explicitBaseUrl.trim()
+    ? explicitBaseUrl.trim()
+    : (typeof env?.QLDT_BASE_URL === 'string' ? env.QLDT_BASE_URL.trim() : '')
+  if (!raw || !/^https?:\/\//i.test(raw)) return ''
+  return raw.replace(/\/+$/, '')
+}
+
+function isIpOrVpnBlockedHtml(html) {
+  return /turn off your vpn|tắt vpn hoặc proxy|403\s*[-–]\s*access denied|access denied/i.test(html || '')
+}
+
 export async function qldtRequest(fetchWithCookies, url, options, limits) {
   let response
   try {
@@ -66,8 +78,17 @@ export async function qldtRequest(fetchWithCookies, url, options, limits) {
     throw new QldtError('UPSTREAM_UNAVAILABLE', 'Không thể kết nối trực tiếp tới QLĐT. Vui lòng thử lại sau.', 502)
   }
   const bytes = await readBytes(response, limits.maxBodyBytes)
-  if (!response.ok) throw new QldtError('UPSTREAM_HTTP_ERROR', `QLĐT trả về lỗi HTTP ${response.status}.`, 502)
-  return { bytes, html: new TextDecoder('utf-8').decode(bytes), url: response.url, contentType: response.headers.get('content-type') || '' }
+  const html = new TextDecoder('utf-8').decode(bytes)
+  if (!response.ok) {
+    if (response.status === 403) {
+      const blockedDetail = isIpOrVpnBlockedHtml(html)
+        ? 'QLĐT đang chặn kết nối từ IP máy chủ/VPN (HTTP 403 - Access Denied). Hãy chuyển sang tab "Dùng file/HTML" (tải file Excel hoặc copy HTML từ trình duyệt của bạn) hoặc đồng bộ từ Xếp lịch ảo.'
+        : 'QLĐT từ chối quyền truy cập từ máy chủ này (HTTP 403). Hãy chuyển sang tab "Dùng file/HTML" hoặc đồng bộ từ Xếp lịch ảo.'
+      throw new QldtError('UPSTREAM_IP_BLOCKED', blockedDetail, 502)
+    }
+    throw new QldtError('UPSTREAM_HTTP_ERROR', `QLĐT trả về lỗi HTTP ${response.status}.`, 502)
+  }
+  return { bytes, html, url: response.url, contentType: response.headers.get('content-type') || '' }
 }
 
 const request = qldtRequest
@@ -436,14 +457,18 @@ async function fetchScheduleWithBase(username, password, baseUrl, options = {}) 
 }
 
 export async function fetchQldtSchedule(username, password, options = {}) {
-  const baseCandidates = options.baseUrl ? [options.baseUrl] : [BASE_URL, 'https://qldt.actvn.edu.vn']
+  const configuredBase = resolveQldtBaseUrl(options.baseUrl, options.env)
+  const baseCandidates = configuredBase ? [configuredBase] : [BASE_URL, 'https://qldt.actvn.edu.vn']
   let lastError = null
 
   for (const baseUrl of baseCandidates) {
     try {
       return await fetchScheduleWithBase(username, password, baseUrl, options)
     } catch (error) {
-      if (error instanceof QldtError && (error.code === 'INVALID_CREDENTIALS' || error.code === 'SEMESTER_DROPDOWN_NOT_FOUND')) {
+      if (
+        error instanceof QldtError
+        && (error.code === 'INVALID_CREDENTIALS' || error.code === 'SEMESTER_DROPDOWN_NOT_FOUND' || error.code === 'UPSTREAM_IP_BLOCKED')
+      ) {
         throw error
       }
       lastError = error

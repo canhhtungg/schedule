@@ -2,6 +2,7 @@ import { parseDateKey } from './calendarUtils.js'
 import { parseTimeRange } from './timeUtils.js'
 
 const COLORS = ['violet', 'amber', 'cyan', 'green', 'rose', 'blue']
+const ALLOWED_COLORS = new Set(['violet', 'amber', 'cyan', 'green', 'rose', 'blue', 'emerald', 'orange', 'pink', 'teal', 'lime'])
 const clean = (value) => typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : ''
 
 function toMinutes(timeValue) {
@@ -49,7 +50,7 @@ export function normalizeEventDraft(draft, existing = null, index = 0) {
     time: clean(draft.time),
     room: clean(draft.room),
     teacher: clean(draft.teacher),
-    color: COLORS.includes(requestedColor) ? requestedColor : (existing?.color || COLORS[index % COLORS.length]),
+    color: ALLOWED_COLORS.has(requestedColor) ? requestedColor : (existing?.color || COLORS[index % COLORS.length]),
   }
 }
 
@@ -81,6 +82,41 @@ export function saveEventsBatch(events, drafts) {
   })
 
   return sortEvents(current)
+}
+
+export function applyScheduleUpdate(currentEvents, incomingEvents, strategy = 'merge') {
+  const resolvedStrategy = strategy === 'replace' ? 'replace' : 'merge'
+  const base = resolvedStrategy === 'replace' ? [] : (Array.isArray(currentEvents) ? [...currentEvents] : [])
+  const incoming = Array.isArray(incomingEvents) ? incomingEvents : []
+  const signature = (item) => `${item.date}|${item.time || ''}|${item.title.toLowerCase()}`
+  const seen = new Set(base.map(signature))
+
+  let addedCount = 0
+  let skippedCount = 0
+
+  incoming.forEach((draft, offset) => {
+    if (!draft || typeof draft !== 'object') return
+    try {
+      const normalized = normalizeEventDraft(draft, null, base.length + offset)
+      const key = signature(normalized)
+      if (seen.has(key)) {
+        skippedCount += 1
+        return
+      }
+      seen.add(key)
+      base.push(normalized)
+      addedCount += 1
+    } catch {
+      skippedCount += 1
+    }
+  })
+
+  return {
+    strategy: resolvedStrategy,
+    events: sortEvents(base),
+    addedCount,
+    skippedCount,
+  }
 }
 
 export function deleteEvent(events, id) {

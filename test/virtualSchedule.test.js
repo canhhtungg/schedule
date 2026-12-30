@@ -311,3 +311,28 @@ test('computeVirtualScheduleStats calculates weekday density, periods, and activ
   assert.equal(stats.activeMonths.length, 1)
   assert.equal(stats.activeMonths[0].label, 'Th4/2027')
 })
+
+test('readSelectedVirtualSchedule resolves selected classes and converts them to calendar events in course order', async () => {
+  const { readSelectedVirtualSchedule, writeVirtualCatalog, writeVirtualPlans } = await import('../src/virtualScheduleUtils.js')
+  const map = new Map()
+  const store = {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => map.set(k, v),
+    removeItem: (k) => map.delete(k),
+  }
+
+  assert.deepEqual(readSelectedVirtualSchedule(store).selectedClasses, [])
+  assert.deepEqual(readSelectedVirtualSchedule(store).events, [])
+
+  writeVirtualCatalog(store, sampleCatalog)
+  // Store in reverse order to verify course-order sorting
+  writeVirtualPlans(store, { selectedClassIds: ['cls-b2', 'cls-a1'], presets: [], activePresetId: '' })
+
+  const snapshot = readSelectedVirtualSchedule(store)
+  assert.equal(snapshot.selectedClasses.length, 2)
+  assert.deepEqual(snapshot.selectedClasses.map((c) => c.id), ['cls-a1', 'cls-b2'])
+  assert.equal(snapshot.totalCredits, 6)
+  assert.equal(snapshot.events.length, 2)
+  assert.equal(snapshot.events[0].date, '2027-04-19')
+  assert.equal(snapshot.events[1].date, '2027-04-20')
+})

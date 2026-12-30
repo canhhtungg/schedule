@@ -312,3 +312,84 @@ test('POST /api/ai/schedule validates input and returns structured plan from Gro
     assert.equal(res.payload.events[0].title, 'Mua đồ thắp hương')
   })
 })
+
+test('buildAiSystemPrompt includes selected virtual schedule classes when provided', () => {
+  const prompt = buildAiSystemPrompt('2026-11-19', [], '15:05', [
+    {
+      id: 'cls-a1',
+      className: 'Đám mây (A2101)',
+      courseName: 'An toàn điện toán đám mây',
+      courseCode: 'AT.TM6',
+      credits: 3,
+      scheduleSummary: 'T2 · 07:00 – 09:25',
+      sessionCount: 15,
+      firstDate: '2027-02-15',
+      lastDate: '2027-05-24',
+    },
+  ])
+  assert.match(prompt, /\[classId: cls-a1\]/)
+  assert.match(prompt, /Đám mây \(A2101\)/)
+  assert.match(prompt, /importVirtualClassIds/)
+})
+
+test('parseAiScheduleResponse validates importVirtualClassIds and replaceSchedule flag', () => {
+  const virtualSelectedClasses = [
+    { id: 'cls-a1', className: 'Đám mây (A2101)', courseCode: 'AT.TM6' },
+    { id: 'cls-b2', className: 'Giao thức (A2102)', courseCode: 'AT.AM2' },
+  ]
+  const raw = JSON.stringify({
+    action: 'add',
+    reply: 'Mình đã lấy 2 môn đã chọn ở Xếp lịch ảo để cập nhật sang lịch chính.',
+    planTitle: 'Cập nhật lịch từ Xếp lịch ảo',
+    importVirtualClassIds: ['cls-a1', 'fake-id', 'cls-b2', 'cls-a1'],
+    replaceSchedule: true,
+    events: [],
+  })
+
+  const parsed = parseAiScheduleResponse(raw, [], { virtualSelectedClasses })
+  assert.deepEqual(parsed.importVirtualClassIds, ['cls-a1', 'cls-b2'])
+  assert.equal(parsed.replaceSchedule, true)
+  assert.equal(parsed.events.length, 0)
+})
+
+test('POST /api/ai/schedule passes virtualSelectedClasses and returns validated importVirtualClassIds', async () => {
+  let capturedSystemPrompt = ''
+  const handler = createAiScheduleHandler({
+    env: { GROQ_API_KEY: 'gsk_test' },
+    callGroq: async (args) => {
+      capturedSystemPrompt = args.systemPrompt
+      return JSON.stringify({
+        action: 'add',
+        reply: 'Đã chuẩn bị lịch môn Đám mây từ Xếp lịch ảo.',
+        planTitle: 'Thêm môn từ Xếp lịch ảo',
+        importVirtualClassIds: ['cls-a1'],
+        replaceSchedule: false,
+        events: [],
+      })
+    },
+  })
+
+  const res = await invoke(handler, {
+    referenceDate: '2026-11-19',
+    messages: [{ role: 'user', content: 'Thêm môn Đám mây đã chọn ở xếp lịch ảo vào lịch chính' }],
+    existingEvents: [],
+    virtualSelectedClasses: [
+      {
+        id: 'cls-a1',
+        className: 'Đám mây (A2101)',
+        courseName: 'An toàn điện toán đám mây',
+        courseCode: 'AT.TM6',
+        credits: 3,
+        scheduleSummary: 'T2 · 07:00 – 09:25',
+        sessionCount: 15,
+        firstDate: '2027-02-15',
+        lastDate: '2027-05-24',
+      },
+    ],
+  })
+
+  assert.equal(res.statusCode, 200)
+  assert.match(capturedSystemPrompt, /\[classId: cls-a1\]/)
+  assert.deepEqual(res.payload.importVirtualClassIds, ['cls-a1'])
+  assert.equal(res.payload.replaceSchedule, false)
+})

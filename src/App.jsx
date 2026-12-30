@@ -1,17 +1,47 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { addDays, dateKey, pad, parseDateKey, shiftMonth, startOfWeek } from './calendarUtils.js'
 import { MONTH_NAMES, MonthView, WeekView } from './CalendarViews.jsx'
-import { deleteEvent, deleteEventsBatch, eventsToIcs, saveEvent, saveEventsBatch, updateEventsBatch } from './scheduleUtils.js'
+import { applyScheduleUpdate, deleteEvent, deleteEventsBatch, eventsToIcs, saveEvent, saveEventsBatch, updateEventsBatch } from './scheduleUtils.js'
 import { applyThemeSetting, readShowLunarSetting, readThemeSetting, saveShowLunarSetting, saveThemeSetting } from './settingsUtils.js'
 import { clearStoredSession, readStoredSession, writeStoredSession } from './sessionStore.js'
 import { NOTIFICATION_LEADS } from './notificationSettings.js'
 import { useScheduleNotifications } from './useScheduleNotifications.js'
 import { formatTimeRange, parseTimeRange } from './timeUtils.js'
+import { readSelectedVirtualSchedule } from './virtualScheduleUtils.js'
 
 const AiSchedulePanel = lazy(() => import('./AiSchedulePanel.jsx').then((module) => ({ default: module.AiSchedulePanel })))
 const VirtualSchedulePanel = lazy(() => import('./VirtualSchedulePanel.jsx').then((module) => ({ default: module.VirtualSchedulePanel })))
 
 const EMPTY_DRAFT = { date: '', title: '', code: '', startTime: '', endTime: '', room: '', teacher: '' }
+
+const TIMETABLE_EXTRACTOR_SCRIPT = `(() => {
+  const findDoc = () => {
+    if (document.querySelector('#gridRegistered, #studentTimeTable, select[name="drpSemester"]')) return document;
+    for (let i = 0; i < window.frames.length; i++) {
+      try {
+        const d = window.frames[i].document;
+        if (d && d.querySelector('#gridRegistered, #studentTimeTable, select[name="drpSemester"]')) return d;
+      } catch {}
+    }
+    return document;
+  };
+  const doc = findDoc();
+  const clone = doc.documentElement.cloneNode(true);
+  clone.querySelectorAll('input[name^="__VIEWSTATE"], input[name="__EVENTVALIDATION"], script, style').forEach((el) => el.remove());
+  const out = '<!doctype html>' + clone.outerHTML;
+  let copied = false;
+  try { if (typeof copy === 'function') { copy(out); copied = true; } } catch {}
+  if (!copied) { try { navigator.clipboard.writeText(out); copied = true; } catch {} }
+  if (!copied) {
+    const ta = document.createElement('textarea');
+    ta.value = out;
+    ta.style.cssText = 'position:fixed;top:12px;right:12px;width:360px;height:130px;z-index:999999;border:3px solid #4f46e5;border-radius:8px;padding:8px;background:#fff;color:#111;font-size:12px;';
+    document.body.appendChild(ta);
+    ta.focus(); ta.select();
+    try { copied = document.execCommand('copy'); } catch {}
+  }
+  alert(copied ? 'Đã copy HTML thời khóa biểu! Quay lại KMA Planner nhấn Ctrl+V.' : 'HTML đã được bôi đen ở góc phải màn hình, nhấn Ctrl+C rồi dán vào KMA Planner.');
+})();`
 
 const Icon = ({ name, size = 20 }) => {
   const paths = {
@@ -29,6 +59,7 @@ const Icon = ({ name, size = 20 }) => {
     sparkles: <><path d="m12 3 1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z"/><path d="m19 15 .9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1Z"/><path d="m6 16 .6 1.4L8 18l-1.4.6L6 20l-.6-1.4L4 18l1.4-.6L6 16Z"/></>,
     send: <><path d="m22 2-7 20-4-9-9-4 20-7Z"/><path d="M22 2 11 13"/></>,
     check: <path d="m5 12 5 5L20 7"/>,
+    refresh: <><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></>,
     settings: <><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></>,
   }
   return <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
@@ -41,6 +72,44 @@ function bytesToBase64(bytes) {
   return btoa(binary)
 }
 
+async function copyTextSafe(text) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.setAttribute('readonly', '')
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      const ok = document.execCommand('copy')
+      document.body.removeChild(ta)
+      return ok
+    } catch {
+      return false
+    }
+  }
+}
+
+async function requestScheduleApi(endpoint, body) {
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify(body),
+  })
+  const payload = await response.json().catch(() => null)
+  if (!response.ok) {
+    const err = new Error(payload?.message || 'Không thể tải lịch học. Vui lòng thử lại.')
+    err.code = payload?.code || ''
+    throw err
+  }
+  return payload
+}
+
 function Login({ onLogin }) {
   const [mode, setMode] = useState('qldt')
   const [importType, setImportType] = useState('excel')
@@ -49,12 +118,24 @@ function Login({ onLogin }) {
   const [html, setHtml] = useState('')
   const [file, setFile] = useState(null)
   const [error, setError] = useState('')
+  const [errorCode, setErrorCode] = useState('')
+  const [scriptCopied, setScriptCopied] = useState(false)
   const [loading, setLoading] = useState(false)
 
-  const chooseMode = (next) => { setMode(next); setError('') }
+  const chooseMode = (next) => { setMode(next); setError(''); setErrorCode('') }
+  const copyTimetableScript = async () => {
+    const ok = await copyTextSafe(TIMETABLE_EXTRACTOR_SCRIPT)
+    if (ok) {
+      setScriptCopied(true)
+      window.setTimeout(() => setScriptCopied(false), 2600)
+    } else {
+      setError('Trình duyệt chặn copy tự động. Bạn vui lòng cấp quyền Clipboard hoặc dùng file Excel.')
+    }
+  }
   const submit = async (event) => {
     event.preventDefault()
     setError('')
+    setErrorCode('')
     if (mode === 'qldt' && (!studentId.trim() || !password)) return setError('Vui lòng nhập đủ tài khoản và mật khẩu.')
     if (mode === 'import' && importType === 'html' && !html.trim()) return setError('Vui lòng dán HTML của trang thời khóa biểu.')
     if (mode === 'import' && importType === 'excel' && !file) return setError('Vui lòng chọn file Excel .xls hoặc .xlsx.')
@@ -71,11 +152,14 @@ function Login({ onLogin }) {
       }
     } catch (loginError) {
       setError(loginError.message)
+      setErrorCode(loginError.code || '')
     } finally {
       setPassword('')
       setLoading(false)
     }
   }
+
+  const isIpBlocked = mode === 'qldt' && (errorCode === 'UPSTREAM_IP_BLOCKED' || /403|chặn kết nối|VPN/i.test(error))
 
   return <main className="login-page">
     <section className="login-story" aria-label="Giới thiệu">
@@ -92,9 +176,33 @@ function Login({ onLogin }) {
           <label htmlFor="password">Mật khẩu</label><input id="password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Nhập mật khẩu QLĐT" disabled={loading} />
         </> : <>
           <fieldset className="import-choice"><legend>Chọn một nguồn</legend><label><input type="radio" name="import-type" checked={importType === 'excel'} onChange={() => setImportType('excel')} /> File Excel</label><label><input type="radio" name="import-type" checked={importType === 'html'} onChange={() => setImportType('html')} /> Dán HTML</label></fieldset>
-          {importType === 'excel' ? <><label htmlFor="schedule-file">File thời khóa biểu (.xls, .xlsx)</label><input className="file-input" id="schedule-file" type="file" accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => setFile(e.target.files?.[0] || null)} disabled={loading} /></> : <><label htmlFor="schedule-html">HTML trang StudentTimeTable.aspx</label><textarea id="schedule-html" value={html} onChange={(e) => setHtml(e.target.value)} placeholder="Dán mã HTML tại đây…" rows="8" disabled={loading} /></>}
+          {importType === 'excel' ? <>
+            <label htmlFor="schedule-file">File thời khóa biểu (.xls, .xlsx)</label>
+            <input className="file-input" id="schedule-file" type="file" accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => setFile(e.target.files?.[0] || null)} disabled={loading} />
+            <p className="field-help">Mở QLĐT trên trình duyệt của bạn → Thời khóa biểu → chọn học kỳ mới nhất → bấm <strong>Xuất file Excel</strong> rồi tải lên đây.</p>
+          </> : <>
+            <div className="login-script-helper">
+              <p className="field-help">Mở <code>StudentTimeTable.aspx</code> trên QLĐT, bấm F12 → Console → dán lệnh sau để copy HTML gọn:</p>
+              <button type="button" className="login-fallback-btn" onClick={copyTimetableScript}>
+                {scriptCopied ? '✓ Đã copy lệnh F12' : 'Copy lệnh F12 (StudentTimeTable.aspx)'}
+              </button>
+            </div>
+            <label htmlFor="schedule-html">HTML trang StudentTimeTable.aspx</label>
+            <textarea id="schedule-html" value={html} onChange={(e) => setHtml(e.target.value)} placeholder="Dán mã HTML tại đây…" rows="7" disabled={loading} />
+          </>}
         </>}
-        {error && <p className="form-error" role="alert">{error}</p>}
+        {error && (
+          <div className="login-error-box" role="alert">
+            <p className="form-error">{error}</p>
+            {isIpBlocked && (
+              <div className="login-fallback-actions">
+                <button type="button" className="login-fallback-btn primary" onClick={() => { chooseMode('import'); setImportType('excel') }}>
+                  Chuyển sang nhập File Excel / HTML →
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         <button className="primary-button" type="submit" disabled={loading}>{loading ? (mode === 'qldt' ? 'Đang tải từ QLĐT…' : 'Đang phân tích dữ liệu…') : 'Mở lịch học'} {!loading && <Icon name="arrow" />}</button>
       </form>
     </div></section>
@@ -128,12 +236,159 @@ function EventDetails({ selected, events, onAdd, onEdit, onDelete }) {
   </aside>
 }
 
-function SettingsPanel({ theme, showLunar, onThemeChange, onShowLunarChange, notifications, events, onBack }) {
+function SettingsPanel({
+  user,
+  mode,
+  theme,
+  showLunar,
+  onThemeChange,
+  onShowLunarChange,
+  notifications,
+  events,
+  onApplyScheduleUpdate,
+  onOpenVirtual,
+  onOpenCalendarDate,
+  onBack,
+}) {
+  const [virtualSnapshot, setVirtualSnapshot] = useState(() => readSelectedVirtualSchedule())
+  const [updateOpen, setUpdateOpen] = useState(false)
+  const [updateSource, setUpdateSource] = useState(() => (readSelectedVirtualSchedule().events.length > 0 ? 'virtual' : 'import'))
+  const [updateStrategy, setUpdateStrategy] = useState('merge')
+  const [importType, setImportType] = useState('excel')
+  const [studentId, setStudentId] = useState(mode === 'qldt' ? user : '')
+  const [password, setPassword] = useState('')
+  const [file, setFile] = useState(null)
+  const [html, setHtml] = useState('')
+  const [scriptCopied, setScriptCopied] = useState(false)
+  const [updating, setUpdating] = useState(false)
+  const [updateError, setUpdateError] = useState('')
+  const [updateErrorCode, setUpdateErrorCode] = useState('')
+  const [updateNotice, setUpdateNotice] = useState(null)
+
   const themes = [
     { value: 'light', label: 'Sáng', description: 'Giao diện sáng, rõ nét' },
     { value: 'dark', label: 'Tối', description: 'Dịu mắt trong môi trường tối' },
     { value: 'system', label: 'Hệ thống', description: 'Tự động theo thiết bị' },
   ]
+
+  const toggleUpdateDrawer = () => {
+    setUpdateOpen((prev) => {
+      const next = !prev
+      if (next) {
+        const fresh = readSelectedVirtualSchedule()
+        setVirtualSnapshot(fresh)
+        setUpdateError('')
+        setUpdateErrorCode('')
+      }
+      return next
+    })
+  }
+
+  const copyTimetableScript = async () => {
+    const ok = await copyTextSafe(TIMETABLE_EXTRACTOR_SCRIPT)
+    if (ok) {
+      setScriptCopied(true)
+      window.setTimeout(() => setScriptCopied(false), 2600)
+    } else {
+      setUpdateError('Trình duyệt chặn copy tự động. Bạn vui lòng cấp quyền Clipboard.')
+    }
+  }
+
+  const commitUpdatedEvents = (incomingEvents, sourceLabel) => {
+    if (!Array.isArray(incomingEvents) || incomingEvents.length === 0) {
+      throw new Error('Không có buổi học nào trong dữ liệu cập nhật.')
+    }
+    if (updateStrategy === 'replace' && events.length > 0) {
+      if (!window.confirm(`Thay thế toàn bộ ${events.length} sự kiện hiện có bằng ${incomingEvents.length} buổi học mới? Các lịch cá nhân trước đó sẽ bị xóa.`)) {
+        return
+      }
+    }
+    const result = onApplyScheduleUpdate(incomingEvents, updateStrategy)
+    const firstDate = [...incomingEvents].map((item) => item?.date).filter(Boolean).sort()[0] || ''
+    const message = result.strategy === 'replace'
+      ? `Đã thay thế toàn bộ lịch cũ bằng ${result.addedCount} buổi học mới từ ${sourceLabel}.`
+      : result.addedCount > 0
+        ? `Đã gộp thêm ${result.addedCount} buổi học mới từ ${sourceLabel}${result.skippedCount > 0 ? ` (bỏ qua ${result.skippedCount} buổi trùng)` : ''}.`
+        : `Tất cả ${incomingEvents.length} buổi học từ ${sourceLabel} đã có sẵn trong lịch của bạn.`
+    setUpdateNotice({ message, firstDate })
+  }
+
+  const handleVirtualSync = () => {
+    setUpdateError('')
+    setUpdateErrorCode('')
+    setUpdateNotice(null)
+    const fresh = readSelectedVirtualSchedule()
+    setVirtualSnapshot(fresh)
+    if (!fresh.events.length) {
+      setUpdateError('Bạn chưa chọn lớp học phần nào trong mục Xếp lịch học ảo.')
+      return
+    }
+    try {
+      commitUpdatedEvents(fresh.events, `Xếp lịch ảo (${fresh.selectedClasses.length} lớp)`)
+    } catch (err) {
+      setUpdateError(err.message || 'Không thể đồng bộ từ Xếp lịch ảo.')
+    }
+  }
+
+  const handleUpdateSubmit = async (event) => {
+    event.preventDefault()
+    setUpdateError('')
+    setUpdateErrorCode('')
+    setUpdateNotice(null)
+
+    if (updateSource === 'virtual') {
+      handleVirtualSync()
+      return
+    }
+
+    if (updateSource === 'qldt' && (!studentId.trim() || !password)) {
+      setUpdateError('Vui lòng nhập đủ mã sinh viên và mật khẩu QLĐT.')
+      return
+    }
+    if (updateSource === 'import' && importType === 'excel' && !file) {
+      setUpdateError('Vui lòng chọn file Excel .xls hoặc .xlsx mới nhất.')
+      return
+    }
+    if (updateSource === 'import' && importType === 'excel' && file.size > 3 * 1024 * 1024) {
+      setUpdateError('File Excel không được vượt quá 3 MB.')
+      return
+    }
+    if (updateSource === 'import' && importType === 'html' && !html.trim()) {
+      setUpdateError('Vui lòng dán HTML của trang StudentTimeTable.aspx.')
+      return
+    }
+    if (updateSource === 'import' && importType === 'html' && new TextEncoder().encode(html).byteLength > 1024 * 1024) {
+      setUpdateError('Nội dung HTML không được vượt quá 1 MB.')
+      return
+    }
+
+    setUpdating(true)
+    try {
+      let payload
+      let sourceLabel
+      if (updateSource === 'qldt') {
+        payload = await requestScheduleApi('/api/login/schedule', { username: studentId.trim(), password })
+        sourceLabel = 'QLĐT'
+      } else if (importType === 'html') {
+        payload = await requestScheduleApi('/api/import/schedule', { sourceType: 'html', content: html })
+        sourceLabel = 'HTML thời khóa biểu'
+      } else {
+        const contentBase64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()))
+        payload = await requestScheduleApi('/api/import/schedule', { sourceType: 'excel', contentBase64, filename: file.name })
+        sourceLabel = file.name
+      }
+      commitUpdatedEvents(payload.events || [], sourceLabel)
+      setHtml('')
+      setFile(null)
+    } catch (err) {
+      setUpdateError(err.message || 'Không thể cập nhật lịch học lúc này.')
+      setUpdateErrorCode(err.code || '')
+    } finally {
+      setPassword('')
+      setUpdating(false)
+    }
+  }
+
   const exportIcs = () => {
     const icsContent = eventsToIcs(events)
     const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' })
@@ -146,6 +401,9 @@ function SettingsPanel({ theme, showLunar, onThemeChange, onShowLunarChange, not
     document.body.removeChild(link)
     URL.revokeObjectURL(url)
   }
+
+  const isUpdateIpBlocked = updateSource === 'qldt' && (updateErrorCode === 'UPSTREAM_IP_BLOCKED' || /403|chặn kết nối|VPN/i.test(updateError))
+
   return <section className="settings-panel" aria-labelledby="settings-title">
     <div className="settings-heading">
       <button className="back-button" type="button" onClick={onBack}><Icon name="chevronLeft" size={17}/>Quay lại Lịch học</button>
@@ -176,6 +434,166 @@ function SettingsPanel({ theme, showLunar, onThemeChange, onShowLunarChange, not
       </label>
       <p className="field-help">Các lịch có phòng học sẽ tự động được nhắc lại thêm 1 lần trước 15 phút.</p>
       <p className={`notification-status ${notifications.state.phase === 'error' || notifications.state.phase === 'needs-action' ? 'warning' : ''}`} role="status">{notifications.availability}</p>
+    </div>
+    <div className="settings-group schedule-update-settings">
+      <div className="setting-row">
+        <div className="setting-copy">
+          <h3>Cập nhật lịch học mới nhất</h3>
+          <p className="field-help">Cập nhật thời khóa biểu kỳ mới từ Xếp lịch ảo, file Excel/HTML hoặc tải trực tiếp từ QLĐT mà không cần đăng xuất.</p>
+        </div>
+        <button className="test-notification-button update-schedule-trigger" type="button" aria-expanded={updateOpen} onClick={toggleUpdateDrawer}>
+          <Icon name="refresh" size={14} />
+          {updateOpen ? 'Đóng' : 'Cập nhật lịch mới nhất'}
+        </button>
+      </div>
+
+      {updateOpen && (
+        <form className="schedule-update-drawer" onSubmit={handleUpdateSubmit}>
+          <fieldset className="update-strategy-group">
+            <legend>Cách xử lý lịch hiện có</legend>
+            <label className={updateStrategy === 'merge' ? 'selected' : ''}>
+              <input type="radio" name="update-strategy" value="merge" checked={updateStrategy === 'merge'} onChange={() => setUpdateStrategy('merge')} />
+              <span>
+                <strong>Gộp thêm (Khuyên dùng)</strong>
+                <small>Giữ nguyên lịch cũ &amp; sự kiện cá nhân/AI, chỉ thêm các buổi mới không trùng.</small>
+              </span>
+            </label>
+            <label className={updateStrategy === 'replace' ? 'selected' : ''}>
+              <input type="radio" name="update-strategy" value="replace" checked={updateStrategy === 'replace'} onChange={() => setUpdateStrategy('replace')} />
+              <span>
+                <strong>Thay thế toàn bộ</strong>
+                <small>Xóa lịch kỳ cũ và thay bằng thời khóa biểu mới nhất.</small>
+              </span>
+            </label>
+          </fieldset>
+
+          <div className="mode-toggle update-source-tabs" aria-label="Nguồn cập nhật lịch">
+            <button type="button" className={updateSource === 'virtual' ? 'active' : ''} onClick={() => { setUpdateSource('virtual'); setUpdateError(''); setUpdateErrorCode(''); setVirtualSnapshot(readSelectedVirtualSchedule()) }}>
+              Xếp lịch ảo {virtualSnapshot.selectedClasses.length > 0 ? `(${virtualSnapshot.selectedClasses.length})` : ''}
+            </button>
+            <button type="button" className={updateSource === 'import' ? 'active' : ''} onClick={() => { setUpdateSource('import'); setUpdateError(''); setUpdateErrorCode('') }}>
+              File Excel / HTML
+            </button>
+            <button type="button" className={updateSource === 'qldt' ? 'active' : ''} onClick={() => { setUpdateSource('qldt'); setUpdateError(''); setUpdateErrorCode('') }}>
+              Tài khoản QLĐT
+            </button>
+          </div>
+
+          {updateSource === 'virtual' && (
+            <div className="update-virtual-box">
+              {virtualSnapshot.selectedClasses.length > 0 ? <>
+                <div className="update-virtual-summary">
+                  <strong>{virtualSnapshot.selectedClasses.length} lớp học phần đã chọn</strong>
+                  <span>{virtualSnapshot.totalCredits} TC · {virtualSnapshot.events.length} buổi học</span>
+                </div>
+                <ul className="update-virtual-list">
+                  {virtualSnapshot.selectedClasses.map((cls) => (
+                    <li key={cls.id}>
+                      <span>{cls.className || cls.courseName}</span>
+                      <small>{cls.sessions?.length || 0} buổi</small>
+                    </li>
+                  ))}
+                </ul>
+                <div className="update-drawer-actions">
+                  <button type="button" className="virt-btn virt-btn-outline" onClick={onOpenVirtual}>Chỉnh sửa ở Xếp lịch ảo</button>
+                  <button type="submit" className="virt-btn virt-btn-primary">
+                    <Icon name="refresh" size={14} />
+                    {updateStrategy === 'replace' ? `Thay thế bằng ${virtualSnapshot.events.length} buổi` : `Gộp thêm ${virtualSnapshot.events.length} buổi`}
+                  </button>
+                </div>
+              </> : (
+                <div className="update-virtual-empty">
+                  <p className="field-help">Chưa có lớp học phần nào được chọn trong mục <strong>Xếp lịch học ảo</strong>.</p>
+                  <button type="button" className="virt-btn virt-btn-outline" onClick={onOpenVirtual}>Mở Xếp lịch học ảo</button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {updateSource === 'import' && (
+            <div className="update-form-body">
+              <fieldset className="import-choice">
+                <legend>Chọn định dạng</legend>
+                <label><input type="radio" name="settings-import-type" checked={importType === 'excel'} onChange={() => setImportType('excel')} /> File Excel (.xls, .xlsx)</label>
+                <label><input type="radio" name="settings-import-type" checked={importType === 'html'} onChange={() => setImportType('html')} /> Dán HTML</label>
+              </fieldset>
+              {importType === 'excel' ? <>
+                <label className="update-field">
+                  File thời khóa biểu kỳ mới (.xls, .xlsx)
+                  <input className="file-input" type="file" accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => setFile(e.target.files?.[0] || null)} disabled={updating} />
+                </label>
+                <p className="field-help">Trên QLĐT → Thời khóa biểu → chọn học kỳ mới nhất → bấm <strong>Xuất file Excel</strong> rồi chọn file tại đây.</p>
+              </> : <>
+                <div className="login-script-helper">
+                  <p className="field-help">Mở <code>StudentTimeTable.aspx</code> trên QLĐT, nhấn F12 → Console → dán lệnh sau để copy HTML:</p>
+                  <button type="button" className="login-fallback-btn" onClick={copyTimetableScript}>
+                    {scriptCopied ? '✓ Đã copy lệnh F12' : 'Copy lệnh F12 (StudentTimeTable.aspx)'}
+                  </button>
+                </div>
+                <label className="update-field">
+                  HTML trang StudentTimeTable.aspx
+                  <textarea rows="5" value={html} onChange={(e) => setHtml(e.target.value)} placeholder="Dán mã HTML thời khóa biểu tại đây…" disabled={updating} />
+                </label>
+              </>}
+              <div className="update-drawer-actions">
+                <button type="submit" className="virt-btn virt-btn-primary" disabled={updating}>
+                  <Icon name="refresh" size={14} />
+                  {updating ? 'Đang phân tích…' : 'Cập nhật từ File/HTML'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {updateSource === 'qldt' && (
+            <div className="update-form-body">
+              <div className="virtual-sync-grid">
+                <label>
+                  Mã sinh viên
+                  <input autoComplete="username" value={studentId} onChange={(e) => setStudentId(e.target.value)} placeholder="VD: AT210153" disabled={updating} />
+                </label>
+                <label>
+                  Mật khẩu QLĐT
+                  <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Nhập lại mật khẩu QLĐT" disabled={updating} />
+                </label>
+              </div>
+              <p className="field-help">Ứng dụng không lưu mật khẩu nên cần nhập lại cho lượt tải này. Tự động chọn học kỳ &amp; đợt mới nhất.</p>
+              <div className="update-drawer-actions">
+                <button type="submit" className="virt-btn virt-btn-primary" disabled={updating}>
+                  <Icon name="refresh" size={14} />
+                  {updating ? 'Đang tải từ QLĐT…' : 'Tải lịch mới nhất từ QLĐT'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {updateError && (
+            <div className="login-error-box" role="alert">
+              <p className="form-error">{updateError}</p>
+              {isUpdateIpBlocked && (
+                <div className="login-fallback-actions">
+                  <button type="button" className="login-fallback-btn primary" onClick={() => { setUpdateSource('import'); setImportType('excel'); setUpdateError(''); setUpdateErrorCode('') }}>
+                    Dùng File Excel / HTML
+                  </button>
+                  <button type="button" className="login-fallback-btn" onClick={() => { setUpdateSource('virtual'); setUpdateError(''); setUpdateErrorCode(''); setVirtualSnapshot(readSelectedVirtualSchedule()) }}>
+                    Dùng Xếp lịch ảo
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {updateNotice && (
+            <div className="virtual-notice" role="status">
+              <span>{updateNotice.message}</span>
+              {updateNotice.firstDate && (
+                <button type="button" className="update-jump-btn" onClick={() => onOpenCalendarDate(updateNotice.firstDate)}>
+                  Xem trên Lịch học →
+                </button>
+              )}
+            </div>
+          )}
+        </form>
+      )}
     </div>
     <div className="settings-group setting-row">
       <div className="setting-copy">
@@ -233,6 +651,12 @@ function Schedule({ user, events: initialEvents, mode, onLogout, onEventsChange,
   }
   const deleteBatch = (targets) => {
     updateEvents((current) => deleteEventsBatch(current, targets))
+  }
+  const applyUpdate = (incomingEvents, strategy = 'merge') => {
+    const result = applyScheduleUpdate(events, incomingEvents, strategy)
+    setEvents(result.events)
+    onEventsChange(result.events)
+    return result
   }
   const openCalendarAtDate = (dateStr) => {
     const parsed = parseDateKey(dateStr)
@@ -382,8 +806,8 @@ function Schedule({ user, events: initialEvents, mode, onLogout, onEventsChange,
         : page === 'virtual'
           ? <Suspense fallback={<section className="virtual-panel" aria-busy="true"><p className="field-help">Đang tải xếp lịch học ảo…</p></section>}><VirtualSchedulePanel user={user} mode={mode} showLunar={showLunar} Icon={Icon} /></Suspense>
           : page === 'ai'
-            ? <Suspense fallback={<section className="ai-panel" aria-busy="true"><p className="field-help">Đang tải trợ lý AI…</p></section>}><AiSchedulePanel events={events} onCommitEvents={saveBatch} onUpdateEvents={updateBatch} onDeleteEvents={deleteBatch} onOpenCalendarDate={openCalendarAtDate} Icon={Icon} /></Suspense>
-            : <SettingsPanel theme={theme} showLunar={showLunar} onThemeChange={onThemeChange} onShowLunarChange={onShowLunarChange} notifications={notifications} events={events} onBack={() => openPage('calendar')}/>}
+            ? <Suspense fallback={<section className="ai-panel" aria-busy="true"><p className="field-help">Đang tải trợ lý AI…</p></section>}><AiSchedulePanel events={events} onCommitEvents={saveBatch} onApplyScheduleUpdate={applyUpdate} onUpdateEvents={updateBatch} onDeleteEvents={deleteBatch} onOpenCalendarDate={openCalendarAtDate} onOpenVirtual={() => openPage('virtual')} Icon={Icon} /></Suspense>
+            : <SettingsPanel user={user} mode={mode} theme={theme} showLunar={showLunar} onThemeChange={onThemeChange} onShowLunarChange={onShowLunarChange} notifications={notifications} events={events} onApplyScheduleUpdate={applyUpdate} onOpenVirtual={() => openPage('virtual')} onOpenCalendarDate={openCalendarAtDate} onBack={() => openPage('calendar')}/>}
     </main>
     {modalEvent !== undefined && <EventModal event={modalEvent} selected={selected} onClose={() => setModalEvent(undefined)} onSave={save}/>}
   </div>
@@ -407,9 +831,7 @@ export default function App() {
   const changeTheme = (value) => setTheme(saveThemeSetting(globalThis.localStorage, value))
   const changeShowLunar = (value) => setShowLunar(saveShowLunarSetting(globalThis.localStorage, value))
   const login = async (endpoint, body) => {
-    const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, cache: 'no-store', body: JSON.stringify(body) })
-    const payload = await response.json().catch(() => null)
-    if (!response.ok) throw new Error(payload?.message || 'Không thể tải lịch học. Vui lòng thử lại.')
+    const payload = await requestScheduleApi(endpoint, body)
     const persisted = writeStoredSession(storage, payload)
     setSession(persisted || payload)
   }

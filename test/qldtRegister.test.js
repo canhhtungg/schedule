@@ -302,3 +302,21 @@ test('fetchQldtStudyRegister falls back to lowercase /CMCSoft.IU.Web.info/Login.
   assert.ok(loginUrls.some((u) => u.includes('/CMCSoft.IU.Web.info/Login.aspx')))
   assert.equal(res.courses.length, 7)
 })
+
+test('fetchQldtStudyRegister fails fast on QLĐT HTTP 403 IP/VPN block without retrying all variants', async () => {
+  let calls = 0
+  const fetchImpl = async () => {
+    calls += 1
+    return new Response(
+      '<html><title>403 - Access Denied</title><body><p>Please turn off your VPN or proxy to continue.</p></body></html>',
+      { status: 403, headers: { 'content-type': 'text/html' } }
+    )
+  }
+
+  await assert.rejects(fetchQldtStudyRegister('AT210153', 'secret', { fetchImpl }), (error) => {
+    assert.equal(error.code, 'UPSTREAM_IP_BLOCKED')
+    assert.match(error.message, /403/)
+    return true
+  })
+  assert.equal(calls, 1)
+})
