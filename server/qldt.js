@@ -80,6 +80,47 @@ export function isOfficialQldtOrigin(urlStr) {
   }
 }
 
+export function isWorkerRouterOrigin(urlStr) {
+  try {
+    return /\.workers\.dev$/i.test(new URL(urlStr).hostname)
+  } catch {
+    return false
+  }
+}
+
+export async function resolveActiveRelayBaseUrl(configuredBase, options = {}) {
+  if (!configuredBase || !isWorkerRouterOrigin(configuredBase)) return configuredBase
+  const relaySecret = resolveQldtRelaySecret(options.relaySecret, options.env)
+  const fetchImpl = options.fetchImpl || globalThis.fetch
+  const timeoutMs = options.timeoutMs || DEFAULT_TIMEOUT_MS
+  const activeEndpoint = `${configuredBase}/__active`
+
+  let res
+  try {
+    res = await fetchImpl(activeEndpoint, {
+      method: 'GET',
+      headers: relaySecret ? { 'x-qldt-relay-secret': relaySecret } : {},
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch {
+    throw new QldtError('RELAY_OFFLINE', 'Không thể kết nối tới Cloudflare Worker Router. Vui lòng thử lại sau.', 503)
+  }
+
+  if (res.status === 401 && res.headers.get('x-qldt-relay-error') === 'unauthorized') {
+    throw new QldtError('RELAY_UNAUTHORIZED', 'Sai mã bảo mật QLDT_RELAY_SECRET giữa Vercel và Cloudflare Worker.', 502)
+  }
+  if (!res.ok) {
+    throw new QldtError('RELAY_OFFLINE', 'Máy tính chạy QLĐT Relay (Cloudflare Tunnel) hiện đang tắt. Hãy nháy đúp Bat-QLDT-Relay.bat trên Desktop, hoặc chuyển sang tab "Dùng file/HTML" / Xếp lịch ảo.', 503)
+  }
+
+  const data = await res.json().catch(() => null)
+  const activeUrl = typeof data?.url === 'string' ? data.url.trim().replace(/\/+$/, '') : ''
+  if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(activeUrl)) {
+    throw new QldtError('RELAY_OFFLINE', 'Máy tính chạy QLĐT Relay (Cloudflare Tunnel) hiện đang tắt. Hãy nháy đúp Bat-QLDT-Relay.bat trên Desktop, hoặc chuyển sang tab "Dùng file/HTML" / Xếp lịch ảo.', 503)
+  }
+  return activeUrl
+}
+
 export function keepUrlOnBaseOrigin(resolvedUrl, baseUrl) {
   if (!resolvedUrl || !baseUrl) return resolvedUrl
   try {
@@ -518,7 +559,8 @@ async function fetchScheduleWithBase(username, password, baseUrl, options = {}) 
 
 export async function fetchQldtSchedule(username, password, options = {}) {
   const configuredBase = resolveQldtBaseUrl(options.baseUrl, options.env)
-  const baseCandidates = configuredBase ? [configuredBase] : [BASE_URL, 'https://qldt.actvn.edu.vn']
+  const resolvedBase = configuredBase ? await resolveActiveRelayBaseUrl(configuredBase, options) : ''
+  const baseCandidates = resolvedBase ? [resolvedBase] : [BASE_URL, 'https://qldt.actvn.edu.vn']
   let lastError = null
 
   for (const baseUrl of baseCandidates) {

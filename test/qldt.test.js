@@ -355,3 +355,40 @@ test('fetchQldtSchedule reports RELAY_UNAUTHORIZED when relay rejects secret', a
     }
   )
 })
+
+test('fetchQldtSchedule resolves *.workers.dev router via /__active and sends QLĐT requests directly to active trycloudflare tunnel', async () => {
+  const seenRequests = []
+  const fetchImpl = async (url, init = {}) => {
+    const urlStr = String(url)
+    seenRequests.push({ url: urlStr, method: init.method || 'GET', secret: init.headers?.['x-qldt-relay-secret'] })
+    if (urlStr === 'https://kma-qldt-relay.canhtung-kma.workers.dev/__active') {
+      return new Response(JSON.stringify({ ok: true, url: 'https://live-demo.trycloudflare.com' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (urlStr.startsWith('https://live-demo.trycloudflare.com/')) {
+      return new Response('<form><input name="txtPassword"><span id="lblErrorInfo">Sai mật khẩu</span></form>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      })
+    }
+    throw new Error(`Unexpected URL: ${urlStr}`)
+  }
+
+  await assert.rejects(
+    fetchQldtSchedule('AT210153', 'secret', {
+      fetchImpl,
+      env: {
+        QLDT_BASE_URL: 'https://kma-qldt-relay.canhtung-kma.workers.dev',
+        QLDT_RELAY_SECRET: 'router-secret-123',
+      },
+    }),
+    (error) => error instanceof QldtError && error.code === 'UPSTREAM_FORM_CHANGED'
+  )
+
+  assert.equal(seenRequests[0].url, 'https://kma-qldt-relay.canhtung-kma.workers.dev/__active')
+  assert.equal(seenRequests[0].secret, 'router-secret-123')
+  assert.equal(seenRequests[1].url, 'https://live-demo.trycloudflare.com/CMCSoft.IU.Web.Info/Login.aspx')
+  assert.equal(seenRequests[1].secret, 'router-secret-123')
+})

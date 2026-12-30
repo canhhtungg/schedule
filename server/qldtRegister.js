@@ -11,6 +11,7 @@ import {
   loginQldt,
   looksLikeLogin,
   qldtRequest,
+  resolveActiveRelayBaseUrl,
   resolveQldtBaseUrl,
   selectedOptionValue,
 } from './qldt.js'
@@ -667,8 +668,9 @@ async function warmUpSessionForStudyRegister(fetchWithCookies, loginResult, base
 
 async function openInitialStudyRegister(username, password, options) {
   const configuredBase = resolveQldtBaseUrl(options.baseUrl, options.env)
-  const baseCandidates = configuredBase
-    ? [configuredBase]
+  const resolvedBase = configuredBase ? await resolveActiveRelayBaseUrl(configuredBase, options) : ''
+  const baseCandidates = resolvedBase
+    ? [resolvedBase]
     : ['https://qldt.actvn.edu.vn', BASE_URL]
   const loginPaths = options.loginPath
     ? [options.loginPath]
