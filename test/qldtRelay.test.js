@@ -190,3 +190,23 @@ test('registerTunnelWithRouter and unregisterTunnelWithRouter authenticate with 
   assert.equal(calls[1].method, 'DELETE')
   assert.equal(calls[1].headers['x-qldt-relay-secret'], 'sec-123')
 })
+
+test('waitForTunnelReady retries until public tunnel /health returns 200 OK', async () => {
+  const { waitForTunnelReady } = await import('../server/qldtRelay.js')
+  let attempts = 0
+  const fetchImpl = async (url) => {
+    attempts += 1
+    assert.equal(String(url), 'https://demo-live.trycloudflare.com/health')
+    if (attempts < 3) throw new Error('ENOTFOUND')
+    return new Response(JSON.stringify({ ok: true }), { status: 200 })
+  }
+
+  const ready = await waitForTunnelReady({
+    tunnelUrl: 'https://demo-live.trycloudflare.com',
+    fetchImpl,
+    maxAttempts: 5,
+    delayMs: 1,
+  })
+  assert.equal(ready, true)
+  assert.equal(attempts, 3)
+})

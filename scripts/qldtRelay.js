@@ -8,6 +8,7 @@ import {
   parseTryCloudflareUrl,
   registerTunnelWithRouter,
   unregisterTunnelWithRouter,
+  waitForTunnelReady,
 } from '../server/qldtRelay.js'
 
 function loadEnvFile(filePath) {
@@ -65,15 +66,28 @@ let tunnelProc = null
 let registeredWithRouter = false
 let shuttingDown = false
 
-async function registerWithRetry(tunnelUrl) {
+async function registerWhenReady(tunnelUrl) {
+  console.log(`[qldt-relay] Dang cho DNS Quick Tunnel (${tunnelUrl}) hoat dong...`)
+  const ready = await waitForTunnelReady({
+    tunnelUrl,
+    maxAttempts: 15,
+    delayMs: 2000,
+    timeoutMs: 5000,
+  })
+  if (!ready) {
+    console.error('[qldt-relay] CANH BAO: Quick Tunnel chua phan hoi /health sau 30 giay (co the DNS/mang cham). Van thu dang ky len router...')
+  } else {
+    console.log('[qldt-relay] Quick Tunnel da thong suot (HTTP 200 /health)!')
+  }
+
   for (let attempt = 1; attempt <= 4; attempt += 1) {
     try {
-      await new Promise((r) => setTimeout(r, attempt === 1 ? 1500 : 2000))
       await registerTunnelWithRouter({ routerUrl, tunnelUrl, secret })
       registeredWithRouter = true
       console.log('')
       console.log('==================================================================')
       console.log(`[qldt-relay] SAN SANG! Da ket noi tunnel vao: ${routerUrl}`)
+      console.log(`[qldt-relay] Tunnel truc tiep: ${tunnelUrl}`)
       console.log('[qldt-relay] Bay gio ban co the mo web/dien thoai bam Dang nhap')
       console.log('[qldt-relay] hoac Cai dat -> Cap nhat lich moi nhat (QLDT).')
       console.log('[qldt-relay] Xong viec bam Ctrl+C (hoac dong cua so nay) de tat.')
@@ -82,6 +96,7 @@ async function registerWithRetry(tunnelUrl) {
       return
     } catch (err) {
       console.error(`[qldt-relay] Lan thu dang ky ${attempt}/4 that bai:`, err?.message || err)
+      await new Promise((r) => setTimeout(r, 2000))
     }
   }
   console.error('[qldt-relay] Khong dang ky duoc tunnel len Cloudflare Worker. Hay kiem tra mang va thu lai.')
@@ -110,18 +125,27 @@ server.listen(port, host, () => {
   console.log('[qldt-relay] Xac thuc x-qldt-relay-secret: DANG BAT')
 
   if (tunnelToken) {
-    console.log('[qldt-relay] Dang khoi dong Cloudflare Named Tunnel (cloudflared)...')
-    tunnelProc = spawn('cloudflared', ['tunnel', 'run'], {
+    console.log('[qldt-relay] Dang khoi dong Cloudflare Named Tunnel (HTTP/2)...')
+    tunnelProc = spawn('cloudflared', ['tunnel', '--protocol', 'http2', 'run'], {
       stdio: 'inherit',
       env: { ...process.env, TUNNEL_TOKEN: tunnelToken },
     })
   } else if (routerUrl) {
-    console.log(`[qldt-relay] Dang mo Cloudflare Quick Tunnel va tu dong gan vao ${routerUrl}...`)
-    tunnelProc = spawn('cloudflared', ['tunnel', '--url', `http://${host}:${port}`, '--no-autoupdate'], {
+    console.log(`[qldt-relay] Dang mo Cloudflare Quick Tunnel (HTTP/2 TCP 443) -> ${routerUrl}...`)
+    tunnelProc = spawn('cloudflared', ['tunnel', '--protocol', 'http2', '--url', `http://${host}:${port}`, '--no-autoupdate'], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: process.env,
     })
     let foundUrl = ''
+    let edgeRegistered = false
+    let registrationStarted = false
+
+    const maybeStartRegistration = () => {
+      if (registrationStarted || !foundUrl) return
+      registrationStarted = true
+      void registerWhenReady(foundUrl)
+    }
+
     const onChunk = (buf) => {
       const text = buf.toString('utf8')
       process.stdout.write(text)
@@ -129,9 +153,15 @@ server.listen(port, host, () => {
         const parsed = parseTryCloudflareUrl(text)
         if (parsed) {
           foundUrl = parsed
-          console.log(`[qldt-relay] Da nhan Quick Tunnel: ${parsed}`)
-          void registerWithRetry(parsed)
+          console.log(`[qldt-relay] Da nhan URL Quick Tunnel: ${parsed} (dang cho ket noi Cloudflare edge...)`)
+          if (edgeRegistered) maybeStartRegistration()
+          else setTimeout(() => maybeStartRegistration(), 8000).unref()
         }
+      }
+      if (!edgeRegistered && /Registered tunnel connection/i.test(text)) {
+        edgeRegistered = true
+        console.log('[qldt-relay] Da ket noi thanh cong toi Cloudflare Edge (HTTP/2)!')
+        maybeStartRegistration()
       }
     }
     tunnelProc.stdout.on('data', onChunk)

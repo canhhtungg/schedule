@@ -249,3 +249,29 @@ export async function unregisterTunnelWithRouter({
     // best-effort cleanup on shutdown
   }
 }
+
+export async function waitForTunnelReady({
+  tunnelUrl,
+  fetchImpl = globalThis.fetch,
+  maxAttempts = 12,
+  delayMs = 2000,
+  timeoutMs = 5000,
+}) {
+  const base = String(tunnelUrl || '').trim().replace(/\/+$/, '')
+  if (!base) return false
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const res = await fetchImpl(`${base}/health`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (res.ok) return true
+    } catch {
+      // DNS or edge still propagating
+    }
+    if (attempt < maxAttempts) {
+      await new Promise((r) => setTimeout(r, delayMs))
+    }
+  }
+  return false
+}
