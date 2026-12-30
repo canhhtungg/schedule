@@ -5,10 +5,7 @@ import { resolve } from 'node:path'
 import {
   createQldtRelayHandler,
   DEFAULT_QLDT_UPSTREAM,
-  parseTryCloudflareUrl,
-  registerTunnelWithRouter,
-  unregisterTunnelWithRouter,
-  waitForTunnelReady,
+  executeBrokerJob,
 } from '../server/qldtRelay.js'
 
 function loadEnvFile(filePath) {
@@ -39,146 +36,171 @@ const tunnelToken = (process.env.CLOUDFLARE_TUNNEL_TOKEN || '').trim()
 const routerUrl = (process.env.QLDT_RELAY_ROUTER_URL || '').trim().replace(/\/+$/, '')
 
 if (!secret) {
-  console.error('[qldt-relay] Thiếu biến QLDT_RELAY_SECRET trong .env.relay (bắt buộc để bảo vệ IP nhà bạn).')
-  console.error('[qldt-relay] Tạo mã ngẫu nhiên bằng lệnh:')
+  console.error('[qldt-relay] Thieu bien QLDT_RELAY_SECRET trong .env.relay (bat buoc de bao ve IP nha ban).')
+  console.error('[qldt-relay] Tao ma ngau nhien bang lenh:')
   console.error('  node -e "console.log(require(\'node:crypto\').randomBytes(32).toString(\'hex\'))"')
-  console.error('[qldt-relay] Sau đó lưu vào file .env.relay (xem mẫu .env.relay.example).')
+  console.error('[qldt-relay] Sau do luu vao file .env.relay (xem mau .env.relay.example).')
   process.exit(1)
 }
 
-const handler = createQldtRelayHandler({
-  upstreamBaseUrl,
-  secret,
-})
-
-const server = createServer((req, res) => {
-  handler(req, res).catch((err) => {
-    console.error('[qldt-relay] Unhandled error:', err?.message || err)
-    if (!res.headersSent) {
-      res.statusCode = 500
-      res.setHeader('content-type', 'application/json; charset=utf-8')
-      res.end(JSON.stringify({ code: 'RELAY_INTERNAL_ERROR', message: 'Internal relay error.' }))
-    }
-  })
-})
-
-let tunnelProc = null
-let registeredWithRouter = false
 let shuttingDown = false
+let tunnelProc = null
+let server = null
 
-async function registerWhenReady(tunnelUrl) {
-  console.log(`[qldt-relay] Dang cho DNS Quick Tunnel (${tunnelUrl}) hoat dong...`)
-  const ready = await waitForTunnelReady({
-    tunnelUrl,
-    maxAttempts: 15,
-    delayMs: 2000,
-    timeoutMs: 5000,
-  })
-  if (!ready) {
-    console.error('[qldt-relay] CANH BAO: Quick Tunnel chua phan hoi /health sau 30 giay (co the DNS/mang cham). Van thu dang ky len router...')
-  } else {
-    console.log('[qldt-relay] Quick Tunnel da thong suot (HTTP 200 /health)!')
+async function runDirectBrokerAgent() {
+  console.log(`[qldt-relay] Dang ket noi truc tiep toi Cloudflare Worker: ${routerUrl}`)
+  console.log(`[qldt-relay] Dich QLDT: ${upstreamBaseUrl} (khong can cloudflared / khong can mo cong)`)
+
+  let announcedReady = false
+
+  const workerLoop = async (workerId) => {
+    while (!shuttingDown) {
+      try {
+        const pollRes = await fetch(`${routerUrl}/__poll`, {
+          method: 'GET',
+          headers: { 'x-qldt-relay-secret': secret },
+          signal: AbortSignal.timeout(30_000),
+        })
+
+        if (pollRes.status === 401) {
+          console.error('[qldt-relay] LOI: Sai QLDT_RELAY_SECRET giua .env.relay va Cloudflare Worker!')
+          process.exit(1)
+        }
+
+        if (!announcedReady && (pollRes.status === 200 || pollRes.status === 204)) {
+          announcedReady = true
+          console.log('')
+          console.log('==================================================================')
+          console.log(`[qldt-relay] SAN SANG! Da ket noi truc tiep vao: ${routerUrl}`)
+          console.log('[qldt-relay] Bay gio ban co the mo web/dien thoai bam Dang nhap')
+          console.log('[qldt-relay] hoac Cai dat -> Cap nhat lich moi nhat (QLDT).')
+          console.log('[qldt-relay] Xong viec bam Ctrl+C (hoac dong cua so nay) de tat.')
+          console.log('==================================================================')
+          console.log('')
+        }
+
+        if (pollRes.status === 204) continue
+        if (!pollRes.ok) {
+          console.error(`[qldt-relay] [w${workerId}] Poll tra ve HTTP ${pollRes.status}, thu lai sau 2s...`)
+          await new Promise((r) => setTimeout(r, 2000))
+          continue
+        }
+
+        const job = await pollRes.json()
+        if (!job?.reqId) continue
+
+        // Handle job asynchronously so this worker immediately goes back to polling
+        void (async () => {
+          const started = Date.now()
+          const reply = await executeBrokerJob(job, { upstreamBaseUrl })
+          const ms = Date.now() - started
+          const statusLabel = reply.error ? `ERR: ${reply.error}` : `HTTP ${reply.status}`
+          console.log(`[qldt-relay] ${job.method} ${job.path} -> ${statusLabel} (${ms}ms)`)
+          try {
+            await fetch(`${routerUrl}/__reply`, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                'x-qldt-relay-secret': secret,
+              },
+              body: JSON.stringify(reply),
+              signal: AbortSignal.timeout(15_000),
+            })
+          } catch (replyErr) {
+            console.error('[qldt-relay] Khong gui duoc phan hoi ve Worker:', replyErr?.message || replyErr)
+          }
+        })()
+      } catch (err) {
+        if (shuttingDown) break
+        if (err?.name !== 'TimeoutError' && err?.name !== 'AbortError') {
+          console.error(`[qldt-relay] [w${workerId}] Mat ket noi tam thoi:`, err?.message || err)
+          await new Promise((r) => setTimeout(r, 2000))
+        }
+      }
+    }
   }
 
-  for (let attempt = 1; attempt <= 4; attempt += 1) {
-    try {
-      await registerTunnelWithRouter({ routerUrl, tunnelUrl, secret })
-      registeredWithRouter = true
+  // First check /health to confirm Worker is reachable immediately
+  try {
+    const h = await fetch(`${routerUrl}/health`, { signal: AbortSignal.timeout(8000) })
+    if (h.ok) {
+      announcedReady = true
       console.log('')
       console.log('==================================================================')
-      console.log(`[qldt-relay] SAN SANG! Da ket noi tunnel vao: ${routerUrl}`)
-      console.log(`[qldt-relay] Tunnel truc tiep: ${tunnelUrl}`)
+      console.log(`[qldt-relay] SAN SANG! Da ket noi truc tiep vao: ${routerUrl}`)
       console.log('[qldt-relay] Bay gio ban co the mo web/dien thoai bam Dang nhap')
       console.log('[qldt-relay] hoac Cai dat -> Cap nhat lich moi nhat (QLDT).')
       console.log('[qldt-relay] Xong viec bam Ctrl+C (hoac dong cua so nay) de tat.')
       console.log('==================================================================')
       console.log('')
-      return
-    } catch (err) {
-      console.error(`[qldt-relay] Lan thu dang ky ${attempt}/4 that bai:`, err?.message || err)
-      await new Promise((r) => setTimeout(r, 2000))
     }
+  } catch (err) {
+    console.error('[qldt-relay] Canh bao: Khong kiem tra duoc /health luc khoi dong:', err?.message || err)
   }
-  console.error('[qldt-relay] Khong dang ky duoc tunnel len Cloudflare Worker. Hay kiem tra mang va thu lai.')
+
+  await Promise.all([workerLoop(1), workerLoop(2)])
 }
 
 async function shutdown(signal) {
   if (shuttingDown) return
   shuttingDown = true
   console.log(`\n[qldt-relay] Dang dung (${signal})...`)
-  if (registeredWithRouter && routerUrl) {
-    await unregisterTunnelWithRouter({ routerUrl, secret })
-    console.log('[qldt-relay] Da ngat dang ky tunnel tren Cloudflare Worker.')
+  if (routerUrl && !tunnelToken) {
+    try {
+      await fetch(`${routerUrl}/__disconnect`, {
+        method: 'POST',
+        headers: { 'x-qldt-relay-secret': secret },
+        signal: AbortSignal.timeout(3000),
+      })
+    } catch {
+      // ignore disconnect error
+    }
   }
   if (tunnelProc && !tunnelProc.killed) {
     tunnelProc.kill('SIGTERM')
   }
-  server.close(() => process.exit(0))
+  if (server) {
+    server.close(() => process.exit(0))
+  } else {
+    process.exit(0)
+  }
   setTimeout(() => process.exit(0), 2000).unref()
 }
 
 process.on('SIGINT', () => { void shutdown('SIGINT') })
 process.on('SIGTERM', () => { void shutdown('SIGTERM') })
 
-server.listen(port, host, () => {
-  console.log(`[qldt-relay] Dang chay tai http://${host}:${port} -> ${upstreamBaseUrl}`)
-  console.log('[qldt-relay] Xac thuc x-qldt-relay-secret: DANG BAT')
-
-  if (tunnelToken) {
-    console.log('[qldt-relay] Dang khoi dong Cloudflare Named Tunnel (HTTP/2)...')
-    tunnelProc = spawn('cloudflared', ['tunnel', '--protocol', 'http2', 'run'], {
-      stdio: 'inherit',
-      env: { ...process.env, TUNNEL_TOKEN: tunnelToken },
+if (routerUrl && !tunnelToken) {
+  void runDirectBrokerAgent()
+} else {
+  const handler = createQldtRelayHandler({
+    upstreamBaseUrl,
+    secret,
+  })
+  server = createServer((req, res) => {
+    handler(req, res).catch((err) => {
+      console.error('[qldt-relay] Unhandled error:', err?.message || err)
+      if (!res.headersSent) {
+        res.statusCode = 500
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.end(JSON.stringify({ code: 'RELAY_INTERNAL_ERROR', message: 'Internal relay error.' }))
+      }
     })
-  } else if (routerUrl) {
-    console.log(`[qldt-relay] Dang mo Cloudflare Quick Tunnel (HTTP/2 TCP 443) -> ${routerUrl}...`)
-    tunnelProc = spawn('cloudflared', ['tunnel', '--protocol', 'http2', '--url', `http://${host}:${port}`, '--no-autoupdate'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: process.env,
-    })
-    let foundUrl = ''
-    let edgeRegistered = false
-    let registrationStarted = false
-
-    const maybeStartRegistration = () => {
-      if (registrationStarted || !foundUrl) return
-      registrationStarted = true
-      void registerWhenReady(foundUrl)
+  })
+  server.listen(port, host, () => {
+    console.log(`[qldt-relay] Dang chay tai http://${host}:${port} -> ${upstreamBaseUrl}`)
+    console.log('[qldt-relay] Xac thuc x-qldt-relay-secret: DANG BAT')
+    if (tunnelToken) {
+      console.log('[qldt-relay] Dang khoi dong Cloudflare Named Tunnel (HTTP/2)...')
+      tunnelProc = spawn('cloudflared', ['tunnel', '--protocol', 'http2', 'run'], {
+        stdio: 'inherit',
+        env: { ...process.env, TUNNEL_TOKEN: tunnelToken },
+      })
+      tunnelProc.on('error', (err) => {
+        console.error('[qldt-relay] Khong chay duoc `cloudflared`:', err.message)
+      })
+    } else {
+      console.log('[qldt-relay] Chua co QLDT_RELAY_ROUTER_URL hoac CLOUDFLARE_TUNNEL_TOKEN trong .env.relay.')
     }
-
-    const onChunk = (buf) => {
-      const text = buf.toString('utf8')
-      process.stdout.write(text)
-      if (!foundUrl) {
-        const parsed = parseTryCloudflareUrl(text)
-        if (parsed) {
-          foundUrl = parsed
-          console.log(`[qldt-relay] Da nhan URL Quick Tunnel: ${parsed} (dang cho ket noi Cloudflare edge...)`)
-          if (edgeRegistered) maybeStartRegistration()
-          else setTimeout(() => maybeStartRegistration(), 8000).unref()
-        }
-      }
-      if (!edgeRegistered && /Registered tunnel connection/i.test(text)) {
-        edgeRegistered = true
-        console.log('[qldt-relay] Da ket noi thanh cong toi Cloudflare Edge (HTTP/2)!')
-        maybeStartRegistration()
-      }
-    }
-    tunnelProc.stdout.on('data', onChunk)
-    tunnelProc.stderr.on('data', onChunk)
-  } else {
-    console.log('[qldt-relay] Chua co CLOUDFLARE_TUNNEL_TOKEN hoac QLDT_RELAY_ROUTER_URL trong .env.relay.')
-    console.log('[qldt-relay] Xem huong dan trong docs/qldt-cloudflare-tunnel.md')
-  }
-
-  if (tunnelProc) {
-    tunnelProc.on('error', (err) => {
-      console.error('[qldt-relay] Khong chay duoc `cloudflared` (hay cai dat cloudflared truoc):', err.message)
-    })
-    tunnelProc.on('exit', (code) => {
-      if (!shuttingDown && code !== null && code !== 0) {
-        console.error(`[qldt-relay] cloudflared da dung voi ma loi ${code}.`)
-      }
-    })
-  }
-})
+  })
+}

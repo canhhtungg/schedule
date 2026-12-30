@@ -114,6 +114,9 @@ export async function resolveActiveRelayBaseUrl(configuredBase, options = {}) {
   }
 
   const data = await res.json().catch(() => null)
+  if (data?.mode === 'direct') {
+    return configuredBase
+  }
   const activeUrl = typeof data?.url === 'string' ? data.url.trim().replace(/\/+$/, '') : ''
   if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(activeUrl)) {
     throw new QldtError('RELAY_OFFLINE', 'Máy tính chạy QLĐT Relay (Cloudflare Tunnel) hiện đang tắt. Hãy nháy đúp Bat-QLDT-Relay.bat trên Desktop, hoặc chuyển sang tab "Dùng file/HTML" / Xếp lịch ảo.', 503)

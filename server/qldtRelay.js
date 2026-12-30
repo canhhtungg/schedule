@@ -275,3 +275,81 @@ export async function waitForTunnelReady({
   }
   return false
 }
+
+export async function executeBrokerJob(job, {
+  upstreamBaseUrl = DEFAULT_QLDT_UPSTREAM,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 20_000,
+} = {}) {
+  const reqId = String(job?.reqId || '')
+  const method = String(job?.method || 'GET').toUpperCase()
+  const rawPath = String(job?.path || '/')
+  const normalizedUpstream = String(upstreamBaseUrl || DEFAULT_QLDT_UPSTREAM).trim().replace(/\/+$/, '')
+  const upstreamOrigin = new URL(normalizedUpstream).origin
+
+  if (!ALLOWED_METHODS.has(method)) {
+    return { reqId, status: 405, headers: { 'content-type': 'application/json' }, setCookies: [], bodyBase64: Buffer.from('{"code":"METHOD_NOT_ALLOWED"}').toString('base64') }
+  }
+  if (!isAllowedQldtPath(rawPath)) {
+    return { reqId, status: 403, headers: { 'content-type': 'application/json' }, setCookies: [], bodyBase64: Buffer.from('{"code":"PATH_NOT_ALLOWED"}').toString('base64') }
+  }
+
+  const targetUrl = new URL(rawPath, upstreamOrigin)
+  if (targetUrl.origin !== upstreamOrigin) {
+    return { reqId, status: 403, headers: { 'content-type': 'application/json' }, setCookies: [], bodyBase64: Buffer.from('{"code":"PATH_NOT_ALLOWED"}').toString('base64') }
+  }
+
+  const forwardHeaders = {}
+  const incomingHeaders = job?.headers && typeof job.headers === 'object' ? job.headers : {}
+  for (const name of FORWARDED_REQUEST_HEADERS) {
+    const val = headerValue(incomingHeaders, name)
+    if (val) forwardHeaders[name] = val
+  }
+  if (headerValue(incomingHeaders, 'origin')) {
+    forwardHeaders.origin = upstreamOrigin
+  }
+  const rawReferer = headerValue(incomingHeaders, 'referer')
+  if (rawReferer) {
+    forwardHeaders.referer = rewriteHeaderUrlToUpstream(rawReferer, upstreamOrigin)
+  }
+
+  const body = method === 'POST' && job?.bodyBase64 ? Buffer.from(job.bodyBase64, 'base64') : undefined
+
+  try {
+    const upstreamRes = await fetchImpl(targetUrl.toString(), {
+      method,
+      headers: forwardHeaders,
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+
+    const rawBytes = Buffer.from(await upstreamRes.arrayBuffer())
+    const outHeaders = {}
+    const contentType = upstreamRes.headers.get('content-type')
+    if (contentType) outHeaders['content-type'] = contentType
+    const contentDisposition = upstreamRes.headers.get('content-disposition')
+    if (contentDisposition) outHeaders['content-disposition'] = contentDisposition
+    const location = upstreamRes.headers.get('location')
+    if (location) outHeaders.location = rewriteRedirectLocation(location, upstreamOrigin)
+
+    const rawCookies = typeof upstreamRes.headers.getSetCookie === 'function'
+      ? upstreamRes.headers.getSetCookie()
+      : (upstreamRes.headers.get('set-cookie') ? [upstreamRes.headers.get('set-cookie')] : [])
+
+    return {
+      reqId,
+      status: upstreamRes.status,
+      headers: outHeaders,
+      setCookies: rawCookies.map(sanitizeSetCookie),
+      bodyBase64: method === 'HEAD' ? '' : rawBytes.toString('base64'),
+    }
+  } catch (err) {
+    return {
+      reqId,
+      error: err?.name === 'TimeoutError' || err?.name === 'AbortError'
+        ? 'QLĐT phản hồi quá chậm qua máy relay.'
+        : 'Máy relay không kết nối được tới QLĐT.',
+    }
+  }
+}

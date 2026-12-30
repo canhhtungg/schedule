@@ -210,3 +210,41 @@ test('waitForTunnelReady retries until public tunnel /health returns 200 OK', as
   assert.equal(ready, true)
   assert.equal(attempts, 3)
 })
+
+test('executeBrokerJob forwards job to QLĐT, rewrites redirect/cookies, and encodes binary response', async () => {
+  const { executeBrokerJob } = await import('../server/qldtRelay.js')
+  let captured = null
+  const fetchImpl = async (url, init) => {
+    captured = { url: String(url), init }
+    const headers = new Headers()
+    headers.set('content-type', 'text/html; charset=utf-8')
+    headers.set('location', 'http://qldt.actvn.edu.vn/CMCSoft.IU.Web.Info/Home.aspx')
+    headers.append('set-cookie', 'ASP.NET_SessionId=xyz; Domain=qldt.actvn.edu.vn; Path=/; Secure')
+    return new Response('<html>OK</html>', { status: 302, headers })
+  }
+
+  const reply = await executeBrokerJob(
+    {
+      reqId: 'job-1',
+      method: 'POST',
+      path: '/CMCSoft.IU.Web.Info/Login.aspx',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'https://kma-qldt-relay.canhtung-kma.workers.dev',
+        referer: 'https://kma-qldt-relay.canhtung-kma.workers.dev/CMCSoft.IU.Web.Info/Login.aspx',
+      },
+      bodyBase64: Buffer.from('a=1').toString('base64'),
+    },
+    { upstreamBaseUrl: 'http://qldt.actvn.edu.vn', fetchImpl }
+  )
+
+  assert.equal(captured.url, 'http://qldt.actvn.edu.vn/CMCSoft.IU.Web.Info/Login.aspx')
+  assert.equal(captured.init.headers.origin, 'http://qldt.actvn.edu.vn')
+  assert.equal(captured.init.headers.referer, 'http://qldt.actvn.edu.vn/CMCSoft.IU.Web.Info/Login.aspx')
+  assert.equal(reply.reqId, 'job-1')
+  assert.equal(reply.status, 302)
+  assert.equal(reply.headers.location, '/CMCSoft.IU.Web.Info/Home.aspx')
+  assert.equal(reply.setCookies.length, 1)
+  assert.doesNotMatch(reply.setCookies[0], /Domain=|Secure/i)
+  assert.equal(Buffer.from(reply.bodyBase64, 'base64').toString('utf8'), '<html>OK</html>')
+})

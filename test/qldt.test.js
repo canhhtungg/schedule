@@ -392,3 +392,39 @@ test('fetchQldtSchedule resolves *.workers.dev router via /__active and sends QL
   assert.equal(seenRequests[1].url, 'https://live-demo.trycloudflare.com/CMCSoft.IU.Web.Info/Login.aspx')
   assert.equal(seenRequests[1].secret, 'router-secret-123')
 })
+
+test('fetchQldtSchedule stays on *.workers.dev directly when /__active returns mode=direct', async () => {
+  const seenRequests = []
+  const fetchImpl = async (url, init = {}) => {
+    const urlStr = String(url)
+    seenRequests.push({ url: urlStr, secret: init.headers?.['x-qldt-relay-secret'] })
+    if (urlStr === 'https://kma-qldt-relay.canhtung-kma.workers.dev/__active') {
+      return new Response(JSON.stringify({ ok: true, mode: 'direct', url: 'https://kma-qldt-relay.canhtung-kma.workers.dev' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (urlStr === 'https://kma-qldt-relay.canhtung-kma.workers.dev/CMCSoft.IU.Web.Info/Login.aspx') {
+      return new Response('<form><input name="txtPassword"></form>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      })
+    }
+    throw new Error(`Unexpected URL: ${urlStr}`)
+  }
+
+  await assert.rejects(
+    fetchQldtSchedule('AT210153', 'secret', {
+      fetchImpl,
+      env: {
+        QLDT_BASE_URL: 'https://kma-qldt-relay.canhtung-kma.workers.dev',
+        QLDT_RELAY_SECRET: 'direct-secret',
+      },
+    }),
+    (error) => error instanceof QldtError && error.code === 'UPSTREAM_FORM_CHANGED'
+  )
+
+  assert.equal(seenRequests[0].url, 'https://kma-qldt-relay.canhtung-kma.workers.dev/__active')
+  assert.equal(seenRequests[1].url, 'https://kma-qldt-relay.canhtung-kma.workers.dev/CMCSoft.IU.Web.Info/Login.aspx')
+  assert.equal(seenRequests[1].secret, 'direct-secret')
+})
