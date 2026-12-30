@@ -152,3 +152,41 @@ test('streams binary Excel response intact through relay', async () => {
   assert.equal(res.headers['content-type'], 'application/vnd.ms-excel')
   assert.deepEqual(res.body, binary)
 })
+
+test('parseTryCloudflareUrl extracts quick tunnel URL from cloudflared output', async () => {
+  const { parseTryCloudflareUrl } = await import('../server/qldtRelay.js')
+  const sampleLog = '2026-12-30T04:55:00Z INF |  https://solar-ocean-42.trycloudflare.com  |'
+  assert.equal(parseTryCloudflareUrl(sampleLog), 'https://solar-ocean-42.trycloudflare.com')
+  assert.equal(parseTryCloudflareUrl('no url here'), '')
+})
+
+test('registerTunnelWithRouter and unregisterTunnelWithRouter authenticate with x-qldt-relay-secret', async () => {
+  const { registerTunnelWithRouter, unregisterTunnelWithRouter } = await import('../server/qldtRelay.js')
+  const calls = []
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method, headers: init.headers, body: init.body })
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+
+  await registerTunnelWithRouter({
+    routerUrl: 'https://kma-qldt-relay.canhtung-kma.workers.dev/',
+    tunnelUrl: 'https://solar-ocean-42.trycloudflare.com',
+    secret: 'sec-123',
+    fetchImpl,
+  })
+  await unregisterTunnelWithRouter({
+    routerUrl: 'https://kma-qldt-relay.canhtung-kma.workers.dev',
+    secret: 'sec-123',
+    fetchImpl,
+  })
+
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].url, 'https://kma-qldt-relay.canhtung-kma.workers.dev/__register')
+  assert.equal(calls[0].method, 'POST')
+  assert.equal(calls[0].headers['x-qldt-relay-secret'], 'sec-123')
+  assert.deepEqual(JSON.parse(calls[0].body), { url: 'https://solar-ocean-42.trycloudflare.com' })
+
+  assert.equal(calls[1].url, 'https://kma-qldt-relay.canhtung-kma.workers.dev/__register')
+  assert.equal(calls[1].method, 'DELETE')
+  assert.equal(calls[1].headers['x-qldt-relay-secret'], 'sec-123')
+})

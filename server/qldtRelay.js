@@ -200,3 +200,52 @@ export function createQldtRelayHandler({
     res.end(method === 'HEAD' ? undefined : rawBytes)
   }
 }
+
+export function parseTryCloudflareUrl(text) {
+  const match = String(text || '').match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com\b/i)
+  return match ? match[0].toLowerCase() : ''
+}
+
+export async function registerTunnelWithRouter({
+  routerUrl,
+  tunnelUrl,
+  secret,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 10_000,
+}) {
+  const base = String(routerUrl || '').trim().replace(/\/+$/, '')
+  if (!base || !tunnelUrl || !secret) throw new Error('Missing routerUrl, tunnelUrl, or secret')
+  const res = await fetchImpl(`${base}/__register`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-qldt-relay-secret': secret,
+    },
+    body: JSON.stringify({ url: tunnelUrl }),
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '')
+    throw new Error(`Router registration failed (HTTP ${res.status}): ${detail.slice(0, 160)}`)
+  }
+  return res.json().catch(() => ({ ok: true }))
+}
+
+export async function unregisterTunnelWithRouter({
+  routerUrl,
+  secret,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 5_000,
+}) {
+  const base = String(routerUrl || '').trim().replace(/\/+$/, '')
+  if (!base || !secret) return
+  try {
+    await fetchImpl(`${base}/__register`, {
+      method: 'DELETE',
+      headers: { 'x-qldt-relay-secret': secret },
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch {
+    // best-effort cleanup on shutdown
+  }
+}
