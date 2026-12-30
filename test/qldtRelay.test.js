@@ -248,3 +248,34 @@ test('executeBrokerJob forwards job to QLĐT, rewrites redirect/cookies, and enc
   assert.doesNotMatch(reply.setCookies[0], /Domain=|Secure/i)
   assert.equal(Buffer.from(reply.bodyBase64, 'base64').toString('utf8'), '<html>OK</html>')
 })
+
+test('executeBrokerJob follows same-path HTTP-to-HTTPS 301 upgrade without looping', async () => {
+  const { executeBrokerJob } = await import('../server/qldtRelay.js')
+  const seenUrls = []
+  const fetchImpl = async (url) => {
+    const urlStr = String(url)
+    seenUrls.push(urlStr)
+    if (urlStr.startsWith('http://')) {
+      return new Response('', {
+        status: 301,
+        headers: { location: 'https://qldt.actvn.edu.vn/CMCSoft.IU.Web.Info/Login.aspx' },
+      })
+    }
+    return new Response('<form><input name="__VIEWSTATE" value="ok"></form>', {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+    })
+  }
+
+  const reply = await executeBrokerJob(
+    { reqId: 'job-301', method: 'GET', path: '/CMCSoft.IU.Web.Info/Login.aspx', headers: {} },
+    { upstreamBaseUrl: 'http://qldt.actvn.edu.vn', fetchImpl }
+  )
+
+  assert.equal(reply.status, 200)
+  assert.deepEqual(seenUrls, [
+    'http://qldt.actvn.edu.vn/CMCSoft.IU.Web.Info/Login.aspx',
+    'https://qldt.actvn.edu.vn/CMCSoft.IU.Web.Info/Login.aspx',
+  ])
+  assert.match(Buffer.from(reply.bodyBase64, 'base64').toString('utf8'), /__VIEWSTATE/)
+})

@@ -30,7 +30,8 @@ loadEnvFile(resolve(process.cwd(), '.env'))
 
 const host = process.env.QLDT_RELAY_HOST || '127.0.0.1'
 const port = Number(process.env.QLDT_RELAY_PORT || 8787)
-const upstreamBaseUrl = process.env.QLDT_UPSTREAM_URL || DEFAULT_QLDT_UPSTREAM
+const rawUpstream = (process.env.QLDT_UPSTREAM_URL || DEFAULT_QLDT_UPSTREAM).trim().replace(/\/+$/, '')
+const upstreamBaseUrl = /^http:\/\/qldt\.actvn\.edu\.vn$/i.test(rawUpstream) ? 'https://qldt.actvn.edu.vn' : rawUpstream
 const secret = (process.env.QLDT_RELAY_SECRET || '').trim()
 const tunnelToken = (process.env.CLOUDFLARE_TUNNEL_TOKEN || '').trim()
 const routerUrl = (process.env.QLDT_RELAY_ROUTER_URL || '').trim().replace(/\/+$/, '')
@@ -95,7 +96,8 @@ async function runDirectBrokerAgent() {
           const reply = await executeBrokerJob(job, { upstreamBaseUrl })
           const ms = Date.now() - started
           const statusLabel = reply.error ? `ERR: ${reply.error}` : `HTTP ${reply.status}`
-          console.log(`[qldt-relay] ${job.method} ${job.path} -> ${statusLabel} (${ms}ms)`)
+          const locLabel = reply.headers?.location ? ` -> ${reply.headers.location}` : ''
+          console.log(`[qldt-relay] ${job.method} ${job.path} -> ${statusLabel}${locLabel} (${ms}ms)`)
           try {
             await fetch(`${routerUrl}/__reply`, {
               method: 'POST',

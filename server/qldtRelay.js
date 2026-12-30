@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
 
-export const DEFAULT_QLDT_UPSTREAM = 'http://qldt.actvn.edu.vn'
+export const DEFAULT_QLDT_UPSTREAM = 'https://qldt.actvn.edu.vn'
 export const MAX_RELAY_REQUEST_BYTES = 1024 * 1024
 
 const ALLOWED_METHODS = new Set(['GET', 'POST', 'HEAD'])
@@ -53,6 +53,25 @@ function rewriteRedirectLocation(locationValue, upstreamOrigin) {
     return locationValue
   } catch {
     return locationValue
+  }
+}
+
+function samePathSchemeUpgradeUrl(currentUrl, locationValue) {
+  if (!locationValue) return ''
+  try {
+    const cur = new URL(currentUrl)
+    const next = new URL(locationValue, cur)
+    if (
+      cur.protocol !== next.protocol
+      && cur.hostname.toLowerCase() === next.hostname.toLowerCase()
+      && cur.pathname.toLowerCase() === next.pathname.toLowerCase()
+      && cur.search === next.search
+    ) {
+      return next.toString()
+    }
+    return ''
+  } catch {
+    return ''
   }
 }
 
@@ -316,13 +335,43 @@ export async function executeBrokerJob(job, {
   const body = method === 'POST' && job?.bodyBase64 ? Buffer.from(job.bodyBase64, 'base64') : undefined
 
   try {
-    const upstreamRes = await fetchImpl(targetUrl.toString(), {
+    let activeTargetUrl = targetUrl.toString()
+    let activeOrigin = upstreamOrigin
+    let upstreamRes = await fetchImpl(activeTargetUrl, {
       method,
       headers: forwardHeaders,
       body,
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     })
+
+    const collectedCookies = []
+    const collectCookiesFrom = (response) => {
+      const list = typeof response.headers.getSetCookie === 'function'
+        ? response.headers.getSetCookie()
+        : (response.headers.get('set-cookie') ? [response.headers.get('set-cookie')] : [])
+      collectedCookies.push(...list.map(sanitizeSetCookie))
+    }
+    collectCookiesFrom(upstreamRes)
+
+    if (upstreamRes.status === 301 || upstreamRes.status === 302 || upstreamRes.status === 307 || upstreamRes.status === 308) {
+      const upgradeUrl = samePathSchemeUpgradeUrl(activeTargetUrl, upstreamRes.headers.get('location'))
+      if (upgradeUrl) {
+        activeTargetUrl = upgradeUrl
+        activeOrigin = new URL(upgradeUrl).origin
+        const upgradedHeaders = { ...forwardHeaders }
+        if (upgradedHeaders.origin) upgradedHeaders.origin = activeOrigin
+        if (upgradedHeaders.referer) upgradedHeaders.referer = rewriteHeaderUrlToUpstream(upgradedHeaders.referer, activeOrigin)
+        upstreamRes = await fetchImpl(activeTargetUrl, {
+          method,
+          headers: upgradedHeaders,
+          body,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+        collectCookiesFrom(upstreamRes)
+      }
+    }
 
     const rawBytes = Buffer.from(await upstreamRes.arrayBuffer())
     const outHeaders = {}
@@ -331,17 +380,13 @@ export async function executeBrokerJob(job, {
     const contentDisposition = upstreamRes.headers.get('content-disposition')
     if (contentDisposition) outHeaders['content-disposition'] = contentDisposition
     const location = upstreamRes.headers.get('location')
-    if (location) outHeaders.location = rewriteRedirectLocation(location, upstreamOrigin)
-
-    const rawCookies = typeof upstreamRes.headers.getSetCookie === 'function'
-      ? upstreamRes.headers.getSetCookie()
-      : (upstreamRes.headers.get('set-cookie') ? [upstreamRes.headers.get('set-cookie')] : [])
+    if (location) outHeaders.location = rewriteRedirectLocation(location, activeOrigin)
 
     return {
       reqId,
       status: upstreamRes.status,
       headers: outHeaders,
-      setCookies: rawCookies.map(sanitizeSetCookie),
+      setCookies: collectedCookies,
       bodyBase64: method === 'HEAD' ? '' : rawBytes.toString('base64'),
     }
   } catch (err) {
