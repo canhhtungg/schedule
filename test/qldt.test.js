@@ -304,3 +304,54 @@ test('fetchQldtSchedule uses configured QLDT_BASE_URL override when provided via
   )
   assert.deepEqual(seenUrls, ['https://relay.example.vn/CMCSoft.IU.Web.Info/Login.aspx'])
 })
+
+test('fetchQldtSchedule attaches x-qldt-relay-secret only to custom relay and reports RELAY_OFFLINE on HTTP 530', async () => {
+  const seenHeaders = []
+  const fetchImpl = async (_url, init = {}) => {
+    seenHeaders.push(init.headers || {})
+    return new Response('<html><title>Cloudflare Tunnel error</title><body>Error 1033</body></html>', {
+      status: 530,
+      headers: { 'content-type': 'text/html' },
+    })
+  }
+
+  await assert.rejects(
+    fetchQldtSchedule('AT210153', 'secret', {
+      fetchImpl,
+      env: {
+        QLDT_BASE_URL: 'https://qldt-relay.example.com',
+        QLDT_RELAY_SECRET: 'my-relay-token',
+      },
+    }),
+    (error) => {
+      assert.ok(error instanceof QldtError)
+      assert.equal(error.code, 'RELAY_OFFLINE')
+      assert.match(error.message, /tắt|relay/i)
+      return true
+    }
+  )
+  assert.equal(seenHeaders.length, 1)
+  assert.equal(seenHeaders[0]['x-qldt-relay-secret'], 'my-relay-token')
+})
+
+test('fetchQldtSchedule reports RELAY_UNAUTHORIZED when relay rejects secret', async () => {
+  const fetchImpl = async () => new Response('{"code":"RELAY_UNAUTHORIZED"}', {
+    status: 401,
+    headers: { 'content-type': 'application/json', 'x-qldt-relay-error': 'unauthorized' },
+  })
+
+  await assert.rejects(
+    fetchQldtSchedule('AT210153', 'secret', {
+      fetchImpl,
+      env: {
+        QLDT_BASE_URL: 'https://qldt-relay.example.com',
+        QLDT_RELAY_SECRET: 'wrong-token',
+      },
+    }),
+    (error) => {
+      assert.ok(error instanceof QldtError)
+      assert.equal(error.code, 'RELAY_UNAUTHORIZED')
+      return true
+    }
+  )
+})

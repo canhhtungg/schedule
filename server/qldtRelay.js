@@ -1,0 +1,202 @@
+import { timingSafeEqual } from 'node:crypto'
+
+export const DEFAULT_QLDT_UPSTREAM = 'http://qldt.actvn.edu.vn'
+export const MAX_RELAY_REQUEST_BYTES = 1024 * 1024
+
+const ALLOWED_METHODS = new Set(['GET', 'POST', 'HEAD'])
+const FORWARDED_REQUEST_HEADERS = [
+  'accept',
+  'accept-language',
+  'cache-control',
+  'content-type',
+  'cookie',
+  'pragma',
+  'user-agent',
+]
+
+function secretsMatch(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string' || !expected) return false
+  const a = Buffer.from(provided, 'utf8')
+  const b = Buffer.from(expected, 'utf8')
+  if (a.length !== b.length) return false
+  return timingSafeEqual(a, b)
+}
+
+function headerValue(headers, name) {
+  const value = headers?.[name] ?? headers?.[name.toLowerCase()]
+  return Array.isArray(value) ? value[0] : (typeof value === 'string' ? value : '')
+}
+
+function isAllowedQldtPath(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.startsWith('/') || rawUrl.startsWith('//')) return false
+  if (rawUrl === '/') return true
+  return /^\/cmcsoft\.iu\.web\.info(?:\/|$)/i.test(rawUrl)
+}
+
+function rewriteHeaderUrlToUpstream(rawValue, upstreamOrigin) {
+  if (!rawValue) return ''
+  try {
+    const parsed = new URL(rawValue)
+    return `${upstreamOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`
+  } catch {
+    return upstreamOrigin
+  }
+}
+
+function rewriteRedirectLocation(locationValue, upstreamOrigin) {
+  if (!locationValue) return ''
+  try {
+    const parsed = new URL(locationValue, upstreamOrigin)
+    if (parsed.origin === upstreamOrigin || /^qldt\.actvn\.edu\.vn$/i.test(parsed.hostname)) {
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`
+    }
+    return locationValue
+  } catch {
+    return locationValue
+  }
+}
+
+function sanitizeSetCookie(cookieStr) {
+  return String(cookieStr || '')
+    .replace(/;\s*domain=[^;]*/gi, '')
+    .replace(/;\s*secure\b/gi, '')
+}
+
+async function readRequestBody(req, maxBytes) {
+  const chunks = []
+  let total = 0
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += buf.length
+    if (total > maxBytes) {
+      const err = new Error('Request body too large')
+      err.status = 413
+      throw err
+    }
+    chunks.push(buf)
+  }
+  return Buffer.concat(chunks)
+}
+
+function sendJson(res, status, payload, extraHeaders = {}) {
+  res.statusCode = status
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('cache-control', 'no-store')
+  for (const [k, v] of Object.entries(extraHeaders)) res.setHeader(k, v)
+  res.end(JSON.stringify(payload))
+}
+
+export function createQldtRelayHandler({
+  upstreamBaseUrl = DEFAULT_QLDT_UPSTREAM,
+  secret = '',
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 20_000,
+  maxBodyBytes = MAX_RELAY_REQUEST_BYTES,
+} = {}) {
+  const normalizedUpstream = String(upstreamBaseUrl || DEFAULT_QLDT_UPSTREAM).trim().replace(/\/+$/, '')
+  const upstreamOrigin = new URL(normalizedUpstream).origin
+  const expectedSecret = typeof secret === 'string' ? secret.trim() : ''
+
+  return async function qldtRelayHandler(req, res) {
+    const method = (req.method || 'GET').toUpperCase()
+    const rawUrl = req.url || '/'
+
+    if (rawUrl === '/health' || rawUrl === '/health/') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        return sendJson(res, 405, { code: 'METHOD_NOT_ALLOWED', message: 'Method not allowed.' }, { allow: 'GET, HEAD' })
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        service: 'qldt-relay',
+        upstream: normalizedUpstream,
+        authRequired: Boolean(expectedSecret),
+      })
+    }
+
+    if (expectedSecret) {
+      const provided = headerValue(req.headers, 'x-qldt-relay-secret')
+      if (!secretsMatch(provided, expectedSecret)) {
+        return sendJson(
+          res,
+          401,
+          { code: 'RELAY_UNAUTHORIZED', message: 'Unauthorized relay request.' },
+          { 'x-qldt-relay-error': 'unauthorized' }
+        )
+      }
+    }
+
+    if (!ALLOWED_METHODS.has(method)) {
+      return sendJson(res, 405, { code: 'METHOD_NOT_ALLOWED', message: 'Method not allowed.' }, { allow: 'GET, POST, HEAD' })
+    }
+
+    if (!isAllowedQldtPath(rawUrl)) {
+      return sendJson(res, 403, { code: 'PATH_NOT_ALLOWED', message: 'Path is not allowed by QLDT relay.' })
+    }
+
+    let targetUrl
+    try {
+      targetUrl = new URL(rawUrl, upstreamOrigin)
+      if (targetUrl.origin !== upstreamOrigin) {
+        return sendJson(res, 403, { code: 'PATH_NOT_ALLOWED', message: 'Target origin mismatch.' })
+      }
+    } catch {
+      return sendJson(res, 400, { code: 'INVALID_URL', message: 'Invalid request path.' })
+    }
+
+    const forwardHeaders = {}
+    for (const name of FORWARDED_REQUEST_HEADERS) {
+      const val = headerValue(req.headers, name)
+      if (val) forwardHeaders[name] = val
+    }
+    const rawOrigin = headerValue(req.headers, 'origin')
+    if (rawOrigin) forwardHeaders.origin = upstreamOrigin
+    const rawReferer = headerValue(req.headers, 'referer')
+    if (rawReferer) forwardHeaders.referer = rewriteHeaderUrlToUpstream(rawReferer, upstreamOrigin)
+
+    let body
+    if (method === 'POST') {
+      try {
+        body = await readRequestBody(req, maxBodyBytes)
+      } catch (err) {
+        return sendJson(res, err.status || 400, { code: 'BODY_ERROR', message: err.message || 'Invalid request body.' })
+      }
+    }
+
+    let upstreamRes
+    try {
+      upstreamRes = await fetchImpl(targetUrl.toString(), {
+        method,
+        headers: forwardHeaders,
+        body: method === 'POST' ? body : undefined,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+    } catch (err) {
+      const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError'
+      return sendJson(res, isTimeout ? 504 : 502, {
+        code: isTimeout ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_UNAVAILABLE',
+        message: isTimeout ? 'QLĐT phản hồi quá chậm qua relay.' : 'Relay không kết nối được tới máy chủ QLĐT.',
+      })
+    }
+
+    const rawBytes = Buffer.from(await upstreamRes.arrayBuffer())
+    res.statusCode = upstreamRes.status
+    res.setHeader('cache-control', 'no-store')
+
+    const contentType = upstreamRes.headers.get('content-type')
+    if (contentType) res.setHeader('content-type', contentType)
+    const contentDisposition = upstreamRes.headers.get('content-disposition')
+    if (contentDisposition) res.setHeader('content-disposition', contentDisposition)
+    const location = upstreamRes.headers.get('location')
+    if (location) res.setHeader('location', rewriteRedirectLocation(location, upstreamOrigin))
+
+    const rawCookies = typeof upstreamRes.headers.getSetCookie === 'function'
+      ? upstreamRes.headers.getSetCookie()
+      : (upstreamRes.headers.get('set-cookie') ? [upstreamRes.headers.get('set-cookie')] : [])
+    if (rawCookies.length > 0) {
+      res.setHeader('set-cookie', rawCookies.map(sanitizeSetCookie))
+    }
+
+    res.end(method === 'HEAD' ? undefined : rawBytes)
+  }
+}

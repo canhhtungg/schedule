@@ -7,6 +7,7 @@ import {
   configurePostbackForm,
   formFields,
   getDropdownOptions,
+  keepUrlOnBaseOrigin,
   loginQldt,
   looksLikeLogin,
   qldtRequest,
@@ -517,7 +518,10 @@ function discoverStudyRegisterUrls(loginResult, baseUrl) {
   const add = (candidate) => {
     if (!candidate) return
     try {
-      const resolved = new URL(candidate, loginResult?.url || `${baseUrl}/CMCSoft.IU.Web.Info/Home.aspx`).toString()
+      const resolved = keepUrlOnBaseOrigin(
+        new URL(candidate, loginResult?.url || `${baseUrl}/CMCSoft.IU.Web.Info/Home.aspx`).toString(),
+        baseUrl
+      )
       if (!urls.includes(resolved)) urls.push(resolved)
     } catch {
       // ignore invalid href
@@ -678,7 +682,15 @@ async function openInitialStudyRegister(username, password, options) {
       try {
         auth = await loginQldt(username, password, { ...options, baseUrl, loginPath })
       } catch (error) {
-        if (error instanceof QldtError && (error.code === 'INVALID_CREDENTIALS' || error.code === 'UPSTREAM_IP_BLOCKED')) {
+        if (
+          error instanceof QldtError
+          && (
+            error.code === 'INVALID_CREDENTIALS'
+            || error.code === 'UPSTREAM_IP_BLOCKED'
+            || error.code === 'RELAY_OFFLINE'
+            || error.code === 'RELAY_UNAUTHORIZED'
+          )
+        ) {
           throw error
         }
         lastError = error

@@ -65,21 +65,74 @@ export function resolveQldtBaseUrl(explicitBaseUrl, env = process.env) {
   return raw.replace(/\/+$/, '')
 }
 
+export function resolveQldtRelaySecret(explicitSecret, env = process.env) {
+  const raw = typeof explicitSecret === 'string' && explicitSecret.trim()
+    ? explicitSecret.trim()
+    : (typeof env?.QLDT_RELAY_SECRET === 'string' ? env.QLDT_RELAY_SECRET.trim() : '')
+  return raw
+}
+
+export function isOfficialQldtOrigin(urlStr) {
+  try {
+    return /^qldt\.actvn\.edu\.vn$/i.test(new URL(urlStr).hostname)
+  } catch {
+    return false
+  }
+}
+
+export function keepUrlOnBaseOrigin(resolvedUrl, baseUrl) {
+  if (!resolvedUrl || !baseUrl) return resolvedUrl
+  try {
+    const parsed = new URL(resolvedUrl)
+    const base = new URL(baseUrl)
+    if (!isOfficialQldtOrigin(base.origin) && isOfficialQldtOrigin(parsed.origin)) {
+      return `${base.origin}${parsed.pathname}${parsed.search}${parsed.hash}`
+    }
+    return parsed.toString()
+  } catch {
+    return resolvedUrl
+  }
+}
+
 function isIpOrVpnBlockedHtml(html) {
   return /turn off your vpn|tắt vpn hoặc proxy|403\s*[-–]\s*access denied|access denied/i.test(html || '')
 }
 
+function isCloudflareTunnelOffline(status, html) {
+  return status === 530 || (status >= 502 && /cloudflare tunnel|argo tunnel|error\s*1033|tunnel error/i.test(html || ''))
+}
+
 export async function qldtRequest(fetchWithCookies, url, options, limits) {
+  const reqHeaders = { ...(options?.headers || {}) }
+  if (limits?.relaySecret && limits?.relayOrigin) {
+    try {
+      if (new URL(url).origin === limits.relayOrigin) {
+        reqHeaders['x-qldt-relay-secret'] = limits.relaySecret
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
   let response
   try {
-    response = await fetchWithCookies(url, requestOptions(options, limits.timeoutMs))
+    response = await fetchWithCookies(url, requestOptions({ ...options, headers: reqHeaders }, limits.timeoutMs))
   } catch (error) {
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw new QldtError('UPSTREAM_TIMEOUT', 'QLĐT phản hồi quá chậm. Vui lòng thử lại sau.', 504)
+    if (limits?.relayOrigin) {
+      throw new QldtError('RELAY_OFFLINE', 'Không thể kết nối tới máy chạy QLĐT Relay. Hãy bật máy tính chạy `npm run relay` + Cloudflare Tunnel, hoặc chuyển sang tab "Dùng file/HTML" / Xếp lịch ảo.', 503)
+    }
     throw new QldtError('UPSTREAM_UNAVAILABLE', 'Không thể kết nối trực tiếp tới QLĐT. Vui lòng thử lại sau.', 502)
   }
   const bytes = await readBytes(response, limits.maxBodyBytes)
   const html = new TextDecoder('utf-8').decode(bytes)
   if (!response.ok) {
+    if (response.status === 401 && response.headers.get('x-qldt-relay-error') === 'unauthorized') {
+      throw new QldtError('RELAY_UNAUTHORIZED', 'Sai mã bảo mật QLDT_RELAY_SECRET giữa Vercel và máy chạy relay. Hãy kiểm tra lại biến môi trường ở cả hai bên.', 502)
+    }
+    if (limits?.relayOrigin && isCloudflareTunnelOffline(response.status, html)) {
+      throw new QldtError('RELAY_OFFLINE', 'Máy tính chạy QLĐT Relay (Cloudflare Tunnel) hiện đang tắt. Hãy bật máy chạy lệnh `npm run relay`, hoặc chuyển sang tab "Dùng file/HTML" / Xếp lịch ảo.', 503)
+    }
     if (response.status === 403) {
       const blockedDetail = isIpOrVpnBlockedHtml(html)
         ? 'QLĐT đang chặn kết nối từ IP máy chủ/VPN (HTTP 403 - Access Denied). Hãy chuyển sang tab "Dùng file/HTML" (tải file Excel hoặc copy HTML từ trình duyệt của bạn) hoặc đồng bộ từ Xếp lịch ảo.'
@@ -253,18 +306,18 @@ function loginErrorDetail(html) {
   return $('#lblErrorInfo').text().replace(/\s+/g, ' ').trim()
 }
 
-function resolveLoginPostUrl(html, pageUrl) {
+function resolveLoginPostUrl(html, pageUrl, baseUrl) {
   const $ = cheerio.load(html || '')
   const action = $('form').first().attr('action') || './Login.aspx'
   try {
-    return new URL(action, pageUrl || LOGIN_URL).toString()
+    return keepUrlOnBaseOrigin(new URL(action, pageUrl || LOGIN_URL).toString(), baseUrl)
   } catch {
-    return LOGIN_URL
+    return keepUrlOnBaseOrigin(LOGIN_URL, baseUrl)
   }
 }
 
-async function submitLoginAttempt(fetchWithCookies, pageHtml, pageUrl, username, submittedPassword, limits) {
-  const postUrl = resolveLoginPostUrl(pageHtml, pageUrl)
+async function submitLoginAttempt(fetchWithCookies, pageHtml, pageUrl, username, submittedPassword, limits, baseUrl) {
+  const postUrl = resolveLoginPostUrl(pageHtml, pageUrl, baseUrl)
   const postOrigin = new URL(postUrl).origin
   const loginForm = formFields(pageHtml)
   loginForm.set('txtUserName', username)
@@ -287,18 +340,23 @@ async function submitLoginAttempt(fetchWithCookies, pageHtml, pageUrl, username,
 }
 
 export async function loginQldt(username, password, options = {}) {
+  const baseUrl = options.baseUrl || BASE_URL
+  const isCustomRelay = !isOfficialQldtOrigin(baseUrl)
+  const relaySecret = isCustomRelay ? resolveQldtRelaySecret(options.relaySecret, options.env) : ''
+  const relayOrigin = isCustomRelay ? new URL(baseUrl).origin : ''
   const limits = {
     timeoutMs: options.timeoutMs || DEFAULT_TIMEOUT_MS,
     maxBodyBytes: options.maxBodyBytes || DEFAULT_MAX_BODY_BYTES,
+    relaySecret,
+    relayOrigin,
   }
-  const baseUrl = options.baseUrl || BASE_URL
   const loginPath = options.loginPath || '/CMCSoft.IU.Web.Info/Login.aspx'
   const loginUrl = `${baseUrl}${loginPath}`
   const jar = new CookieJar()
   const fetchWithCookies = makeFetchCookie(options.fetchImpl || globalThis.fetch, jar)
 
   const loginPage = await request(fetchWithCookies, loginUrl, { method: 'GET' }, limits)
-  const effectiveLoginUrl = loginPage.url || loginUrl
+  const effectiveLoginUrl = keepUrlOnBaseOrigin(loginPage.url || loginUrl, baseUrl)
   const clientMd5 = usesClientMd5(loginPage.html)
   const alreadyMd5 = /^[a-f0-9]{32}$/i.test(password)
   const primaryPassword = clientMd5 && !alreadyMd5 ? md5Hex(password) : password
@@ -309,7 +367,8 @@ export async function loginQldt(username, password, options = {}) {
     effectiveLoginUrl,
     username,
     primaryPassword,
-    limits
+    limits,
+    baseUrl
   )
 
   if (looksLikeLogin(loginResult.html) && clientMd5 && primaryPassword !== password) {
@@ -318,10 +377,11 @@ export async function loginQldt(username, password, options = {}) {
       loginResult = await submitLoginAttempt(
         fetchWithCookies,
         loginResult.html,
-        loginResult.url || effectiveLoginUrl,
+        keepUrlOnBaseOrigin(loginResult.url || effectiveLoginUrl, baseUrl),
         username,
         password,
-        limits
+        limits,
+        baseUrl
       )
     }
   }
@@ -467,7 +527,13 @@ export async function fetchQldtSchedule(username, password, options = {}) {
     } catch (error) {
       if (
         error instanceof QldtError
-        && (error.code === 'INVALID_CREDENTIALS' || error.code === 'SEMESTER_DROPDOWN_NOT_FOUND' || error.code === 'UPSTREAM_IP_BLOCKED')
+        && (
+          error.code === 'INVALID_CREDENTIALS'
+          || error.code === 'SEMESTER_DROPDOWN_NOT_FOUND'
+          || error.code === 'UPSTREAM_IP_BLOCKED'
+          || error.code === 'RELAY_OFFLINE'
+          || error.code === 'RELAY_UNAUTHORIZED'
+        )
       ) {
         throw error
       }

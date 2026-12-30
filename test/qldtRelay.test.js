@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { Readable } from 'node:stream'
+import { createQldtRelayHandler } from '../server/qldtRelay.js'
+
+function mockReq(method, url, headers = {}, body = '') {
+  const stream = Readable.from(body ? [Buffer.from(body)] : [])
+  stream.method = method
+  stream.url = url
+  stream.headers = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]))
+  return stream
+}
+
+function mockRes() {
+  const headers = {}
+  const chunks = []
+  return {
+    statusCode: 0,
+    headers,
+    setHeader(name, value) {
+      headers[name.toLowerCase()] = value
+    },
+    end(chunk) {
+      if (chunk !== undefined) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      this.body = Buffer.concat(chunks)
+    },
+  }
+}
+
+test('GET /health returns relay status without exposing secret', async () => {
+  const handler = createQldtRelayHandler({
+    secret: 'super-secret-relay-key',
+    upstreamBaseUrl: 'http://qldt.actvn.edu.vn',
+  })
+  const res = mockRes()
+  await handler(mockReq('GET', '/health'), res)
+  assert.equal(res.statusCode, 200)
+  const payload = JSON.parse(res.body.toString('utf8'))
+  assert.equal(payload.ok, true)
+  assert.equal(payload.service, 'qldt-relay')
+  assert.equal(payload.upstream, 'http://qldt.actvn.edu.vn')
+  assert.doesNotMatch(res.body.toString('utf8'), /super-secret-relay-key/)
+})
+
+test('rejects requests with missing or invalid x-qldt-relay-secret', async () => {
+  let upstreamCalls = 0
+  const handler = createQldtRelayHandler({
+    secret: 'expected-secret',
+    fetchImpl: async () => {
+      upstreamCalls += 1
+      return new Response('ok')
+    },
+  })
+
+  const missing = mockRes()
+  await handler(mockReq('GET', '/CMCSoft.IU.Web.Info/Login.aspx'), missing)
+  assert.equal(missing.statusCode, 401)
+  assert.equal(missing.headers['x-qldt-relay-error'], 'unauthorized')
+
+  const wrong = mockRes()
+  await handler(mockReq('GET', '/CMCSoft.IU.Web.Info/Login.aspx', { 'x-qldt-relay-secret': 'wrong-secret' }), wrong)
+  assert.equal(wrong.statusCode, 401)
+  assert.equal(upstreamCalls, 0)
+})
+
+test('rejects non-QLDT paths and open-proxy attempts', async () => {
+  let upstreamCalls = 0
+  const handler = createQldtRelayHandler({
+    secret: 'secret-123',
+    fetchImpl: async () => {
+      upstreamCalls += 1
+      return new Response('ok')
+    },
+  })
+
+  for (const badPath of ['/admin', '/etc/passwd', '//evil.com/CMCSoft.IU.Web.Info/Login.aspx', '/https://evil.com/']) {
+    const res = mockRes()
+    await handler(mockReq('GET', badPath, { 'x-qldt-relay-secret': 'secret-123' }), res)
+    assert.equal(res.statusCode, 403, `Expected 403 for ${badPath}`)
+  }
+  assert.equal(upstreamCalls, 0)
+})
+
+test('forwards QLDT POST cleanly, strips proxy headers, rewrites absolute redirects and Set-Cookie Domain', async () => {
+  let capturedUrl = ''
+  let capturedInit = null
+  const handler = createQldtRelayHandler({
+    secret: 'relay-key-999',
+    upstreamBaseUrl: 'http://qldt.actvn.edu.vn',
+    fetchImpl: async (url, init) => {
+      capturedUrl = String(url)
+      capturedInit = init
+      const headers = new Headers()
+      headers.set('location', 'http://qldt.actvn.edu.vn/CMCSoft.IU.Web.Info/Home.aspx?ok=1')
+      headers.append('set-cookie', 'ASP.NET_SessionId=abc123; Domain=qldt.actvn.edu.vn; Path=/; Secure; HttpOnly')
+      return new Response('', { status: 302, headers })
+    },
+  })
+
+  const req = mockReq(
+    'POST',
+    '/CMCSoft.IU.Web.Info/Login.aspx',
+    {
+      'x-qldt-relay-secret': 'relay-key-999',
+      'content-type': 'application/x-www-form-urlencoded',
+      origin: 'https://qldt-relay.example.com',
+      referer: 'https://qldt-relay.example.com/CMCSoft.IU.Web.Info/Login.aspx',
+      cookie: 'ASP.NET_SessionId=init',
+      'x-forwarded-for': '1.2.3.4',
+      'cf-connecting-ip': '5.6.7.8',
+    },
+    'txtUserName=AT210153&txtPassword=test'
+  )
+  const res = mockRes()
+  await handler(req, res)
+
+  assert.equal(capturedUrl, 'http://qldt.actvn.edu.vn/CMCSoft.IU.Web.Info/Login.aspx')
+  assert.equal(capturedInit.method, 'POST')
+  assert.equal(capturedInit.redirect, 'manual')
+  assert.equal(capturedInit.headers.origin, 'http://qldt.actvn.edu.vn')
+  assert.equal(capturedInit.headers.referer, 'http://qldt.actvn.edu.vn/CMCSoft.IU.Web.Info/Login.aspx')
+  assert.equal(capturedInit.headers.cookie, 'ASP.NET_SessionId=init')
+  assert.equal(capturedInit.headers['x-qldt-relay-secret'], undefined)
+  assert.equal(capturedInit.headers['x-forwarded-for'], undefined)
+  assert.equal(capturedInit.headers['cf-connecting-ip'], undefined)
+
+  assert.equal(res.statusCode, 302)
+  assert.equal(res.headers.location, '/CMCSoft.IU.Web.Info/Home.aspx?ok=1')
+  const setCookies = Array.isArray(res.headers['set-cookie']) ? res.headers['set-cookie'] : [res.headers['set-cookie']]
+  assert.equal(setCookies.length, 1)
+  assert.doesNotMatch(setCookies[0], /Domain=/i)
+  assert.doesNotMatch(setCookies[0], /;\s*Secure\b/i)
+  assert.match(setCookies[0], /ASP\.NET_SessionId=abc123/)
+})
+
+test('streams binary Excel response intact through relay', async () => {
+  const binary = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00])
+  const handler = createQldtRelayHandler({
+    secret: 'bin-secret',
+    fetchImpl: async () => new Response(binary, {
+      status: 200,
+      headers: {
+        'content-type': 'application/vnd.ms-excel',
+        'content-disposition': 'attachment; filename="tkb.xls"',
+      },
+    }),
+  })
+
+  const res = mockRes()
+  await handler(mockReq('POST', '/CMCSoft.IU.Web.Info/Reports/Form/StudentTimeTable.aspx', { 'x-qldt-relay-secret': 'bin-secret' }, 'btnView=1'), res)
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.headers['content-type'], 'application/vnd.ms-excel')
+  assert.deepEqual(res.body, binary)
+})

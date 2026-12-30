@@ -159,7 +159,7 @@ function Login({ onLogin }) {
     }
   }
 
-  const isIpBlocked = mode === 'qldt' && (errorCode === 'UPSTREAM_IP_BLOCKED' || /403|chặn kết nối|VPN/i.test(error))
+  const isIpBlocked = mode === 'qldt' && (errorCode === 'UPSTREAM_IP_BLOCKED' || errorCode === 'RELAY_OFFLINE' || /403|chặn kết nối|VPN|đang tắt/i.test(error))
 
   return <main className="login-page">
     <section className="login-story" aria-label="Giới thiệu">
@@ -402,7 +402,7 @@ function SettingsPanel({
     URL.revokeObjectURL(url)
   }
 
-  const isUpdateIpBlocked = updateSource === 'qldt' && (updateErrorCode === 'UPSTREAM_IP_BLOCKED' || /403|chặn kết nối|VPN/i.test(updateError))
+  const isUpdateIpBlocked = updateSource === 'qldt' && (updateErrorCode === 'UPSTREAM_IP_BLOCKED' || updateErrorCode === 'RELAY_OFFLINE' || /403|chặn kết nối|VPN|đang tắt/i.test(updateError))
 
   return <section className="settings-panel" aria-labelledby="settings-title">
     <div className="settings-heading">
